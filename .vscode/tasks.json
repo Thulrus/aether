@@ -1,0 +1,99 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "AETHER: Run server",
+      "detail": "Start the backend on http://localhost:8433 (Ctrl+C in the terminal to stop)",
+      "type": "shell",
+      "command": "./run.sh",
+      "isBackground": true,
+      "group": { "kind": "build", "isDefault": true },
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
+      "problemMatcher": {
+        "owner": "aether",
+        "pattern": { "regexp": "^(ERROR)\\s+(.*)$", "severity": 1, "message": 2 },
+        "background": { "activesBegin": "AETHER", "beginsPattern": "AETHER\\s+▸", "endsPattern": "AETHER online" }
+      }
+    },
+    {
+      "label": "AETHER: Run server (LAN / Tailscale)",
+      "detail": "Bind 0.0.0.0 so other devices can reach it. There's no login, so only use on networks you trust",
+      "type": "shell",
+      "command": "./run.sh --host 0.0.0.0",
+      "isBackground": true,
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Run server + open browser",
+      "detail": "Start the server, then open the UI",
+      "dependsOn": ["AETHER: Run server"],
+      "type": "shell",
+      "command": "xdg-open http://localhost:8433",
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Open UI in browser",
+      "type": "shell",
+      "command": "xdg-open http://localhost:8433",
+      "presentation": { "reveal": "never" },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Stop server",
+      "detail": "Stop a server started outside this VS Code terminal (it releases the radio cleanly)",
+      "type": "shell",
+      "command": "pkill -TERM -f '[.]venv/bin/python -m aether' && echo 'stopped' || echo 'server was not running'",
+      "presentation": { "reveal": "always" },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Free the SDR (kill stray radio tools)",
+      "detail": "Use after 'usb_claim_interface error -6': kills leftover rtl_tcp/rtl_433/rtl_fm/rtl_power/rtl_adsb/rtlamr/direwolf",
+      "type": "shell",
+      "command": "for t in rtl_tcp rtl_433 rtl_fm rtl_power rtl_adsb rtl_sdr rtlamr direwolf; do pkill -x $t && echo \"killed $t\"; done; echo done",
+      "presentation": { "reveal": "always" },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Check radio",
+      "detail": "Confirm the dongle is detected and can be opened (stop missions first)",
+      "type": "shell",
+      "command": "lsusb | grep -i -E 'rtl|0bda:283' ; timeout 4 rtl_test -t 2>&1 | head -8",
+      "presentation": { "reveal": "always" },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Install / update dependencies",
+      "detail": "Python venv packages + rtlamr (rtl-sdr, rtl-433 and direwolf come from apt)",
+      "type": "shell",
+      "command": "[ -d .venv ] || uv venv .venv; uv pip install --python .venv/bin/python -r requirements.txt && go install github.com/bemasher/rtlamr@latest && echo OK",
+      "presentation": { "reveal": "always" },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Back up database",
+      "detail": "Copy data/aether.db to data/backups/ with a timestamp (safe while running)",
+      "type": "shell",
+      "command": "mkdir -p data/backups && sqlite3 data/aether.db \".backup data/backups/aether-$(date +%Y%m%d-%H%M%S).db\" 2>/dev/null || .venv/bin/python -c \"import sqlite3,time; s=sqlite3.connect('data/aether.db'); d=sqlite3.connect(time.strftime('data/backups/aether-%Y%m%d-%H%M%S.db')); s.backup(d); print('backed up')\"; ls -lh data/backups | tail -3",
+      "presentation": { "reveal": "always" },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Replay IQ recording through rtl_433",
+      "detail": "Decode a saved .cu8 recording; reads the file only, the radio is not used",
+      "type": "shell",
+      "command": "rtl_433 -r \"${input:iqFile}\" -F json -M level",
+      "presentation": { "reveal": "always" },
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "iqFile",
+      "type": "promptString",
+      "description": "Path to a .cu8 recording",
+      "default": "captures/iq/"
+    }
+  ]
+}

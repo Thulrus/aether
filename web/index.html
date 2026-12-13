@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AETHER // signals console</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2305080a'/%3E%3Cpath d='M3 22 Q8 6 12 16 T20 14 T29 10' stroke='%2339ff9f' stroke-width='2.5' fill='none'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+  <link rel="stylesheet" href="/css/aether.css">
+  <link rel="stylesheet" href="/css/spectrum.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 40 24" class="brand-mark" aria-hidden="true">
+        <path d="M1 18 Q6 2 11 12 T21 10 T31 6 T39 4" />
+      </svg>
+      <span class="brand-name">AETHER</span>
+      <span class="brand-sub">SIGNALS COLLECTION CONSOLE</span>
+    </div>
+    <div class="top-status">
+      <span id="chip-link" class="chip chip-bad" title="Live link to backend">LINK ✕</span>
+      <span id="chip-radio" class="chip" title="SDR dongle">RADIO —</span>
+      <span id="chip-roam" class="chip hidden" title="Autonomous Roam is running">⟳ ROAM</span>
+      <span id="chip-rec" class="chip chip-rec hidden">● REC</span>
+      <span id="rx" class="rx" title="Blinks when data arrives">RX</span>
+    </div>
+    <div class="clocks">
+      <div><span class="clock-l">LOCAL</span><span id="clock-local">--:--:--</span></div>
+      <div><span class="clock-l">UTC</span><span id="clock-utc">--:--:--</span></div>
+    </div>
+    <button id="btn-settings" class="icon-btn" title="Station settings">⚙</button>
+  </header>
+
+  <div id="activity" class="activity" aria-live="polite"></div>
+
+  <nav class="sidenav" id="nav"></nav>
+  <main id="views"></main>
+
+  <div id="modal-root"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

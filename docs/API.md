@@ -1,0 +1,108 @@
+# AETHER — backend API contract
+
+Backend: FastAPI (Python package `aether/`), serves the frontend from `web/` at `/`
+(`web/index.html` at `/`, every other file under `web/` at the same path, e.g. `/js/app.js`).
+Default bind `127.0.0.1:8433`. All JSON. Times are ISO-8601 strings in local time with offset
+(e.g. `2026-12-12T21:54:32-07:00`). Frequencies in **Hz** (integers) unless the key ends in `_mhz`.
+
+There is ONE radio. Exactly one *mission* runs at a time. Starting a mission stops the current one.
+Roam mode drives missions automatically; a manual mission start while roaming stops roaming.
+
+## Mission types and params
+
+| type        | params (all optional, defaults shown) |
+|-------------|----------------------------------------|
+| `spectrum`  | `{center_hz: 433920000, rate: 2400000, gain: "auto" \| number(dB), demod: "off"\|"nfm"\|"wfm"\|"am", offset_hz: 0, bandwidth_hz: 12500, squelch_db: null \| number, volume: 1.0}` |
+| `ism`       | `{freq_mhz: 433.92, rate: 250000, gain: "auto" \| number, hop: [] (list of freq_mhz; if >1 entry rtl_433 hops), hop_s: 60}` |
+| `meters`    | `{msgtype: "all", centerfreq_hz: 912600000}` |
+| `adsb`      | `{}` |
+| `aprs`      | `{freq_hz: 144390000, gain: 40}` |
+| `sweep`     | `{start_mhz: 88, stop_mhz: 1000, bin_khz: 100, interval_s: 5}` |
+| `investigate` | `{top_n: 5, dwell_s: 30}` — runs rtl_433 on each of the top un-investigated hotspots in turn |
+
+## REST
+
+- `GET /api/status` → `Status` (below)
+- `GET /api/presets` → `[{name, group, type, params}]` — canned missions/frequencies (e.g. "Weather sensors 433.92", "NOAA Weather 162.55 (spectrum nfm)", "FM broadcast", "Airband 118-137 AM", "2m APRS", "Smart meters", "Aircraft ADS-B", "Full sweep 24-1700")
+- `POST /api/mission` body `{type, params}` → `Status`. 400 on unknown type.
+- `POST /api/mission/stop` → `Status`
+- `POST /api/tune` body: any subset of spectrum params (`center_hz, gain, demod, offset_hz, bandwidth_hz, squelch_db, volume, rate`) → `Status`. Only valid while the spectrum mission runs (409 otherwise). Retunes live, no restart.
+- `POST /api/record` body `{on: bool}` → `Status`. Spectrum mission only: records raw IQ (`.cu8`, unsigned 8-bit interleaved, rtl_433 `-r` compatible) to `captures/iq/`. Auto-stops at 500 MB.
+- `GET /api/recordings` → `[{name, size, created, center_hz, rate, url}]`; `url` = `/captures/iq/<name>` (served statically, downloadable). `DELETE /api/recordings/{name}`.
+- `GET /api/events?limit=200&before_id=&kind=&device_key=&q=` → `[Event]` newest first.
+- `GET /api/devices?kind=&q=&sort=last_seen|count|first_seen` → `[Device]`
+- `GET /api/devices/{key}` → `Device` + `{"recent": [Event] (50 newest)}` (key is URL-encoded)
+- `GET /api/devices/{key}/series?hours=24` → `{"fields": {"temperature_C": [[ts, value], ...], "humidity": [...], "rssi": [...]}}` — every numeric field seen in that device's data.
+- `PATCH /api/devices/{key}` body `{label?: string, favorite?: bool, notes?: string}` → `Device`
+- `GET /api/hotspots?limit=100` → `[Hotspot]` strongest/most active first
+- `GET /api/sweep/latest` → `SweepFrame | null`
+- `GET /api/sweep/history?limit=60` → `{start_hz, stop_hz, bin_hz, rows: [{ts, db: [float...]}]}` (oldest first; same bin grid; empty rows list if none)
+- `GET /api/aircraft` → `[Aircraft]` currently tracked (seen in last 120 s)
+- `GET /api/aircraft/{icao}` → `AircraftDetail` (404 when not currently tracked)
+- `GET /api/map` → `{aircraft: [Aircraft & {trail}], aprs: [AprsStation], adsb_stats|null}` (aircraft include ones without a position yet)
+- `GET /api/roam` → `RoamConfig`; `PUT /api/roam` body `RoamConfig` (minus runtime fields) → `RoamConfig`
+- `POST /api/roam/start` → `Status`; `POST /api/roam/stop` → `Status`
+- `GET /api/settings` → `{lat: number|null, lon: number|null, station_name: string, ppm: int}`; `PUT /api/settings` (any subset) → settings
+- `GET /api/bookmarks` → `[{id, name, freq_hz, demod, bandwidth_hz, notes}]`; `POST /api/bookmarks` (no id) → bookmark; `DELETE /api/bookmarks/{id}`
+- `GET /api/stats` → `{events_by_kind: {ism: n, ...}, events_per_hour: [[hour_iso, n], ... last 24], devices_by_kind: {...}, top_models: [[model, n], ...]}`
+
+## Objects
+
+```
+Status = {
+  radio: {present: bool, name: string},          // dongle detected
+  mission: null | {type, params, started_at, state: "starting"|"running"|"error", error: string|null},
+  roam: {running: bool, step_index: int|null, step_started_at, step_ends_at, cycle: int},
+  recording: {active: bool, name: string|null, bytes: int},
+  counts: {events: int, devices: int, events_last_hour: int, hotspots: int},
+  server_time
+}
+Event = {id: int, ts, kind: "ism"|"meter"|"adsb"|"aprs"|"hotspot"|"system",
+         device_key: string|null, model: string|null, freq_hz: int|null,
+         rssi: number|null, snr: number|null, summary: string, data: object}
+Device = {key: string ("ism:Acurite-Tower:7839"), kind, model, label: string|null,
+          first_seen, last_seen, count: int, last_freq_hz, last_rssi, summary: string,
+          last_data: object, favorite: bool, notes: string|null}
+Hotspot = {freq_hz, max_db, avg_db (above floor), hits: int, first_seen, last_seen,
+           investigated: bool, identified: string|null (model names decoded there)}
+SweepFrame = {ts, start_hz, stop_hz, bin_hz, db: [float...]}
+Aircraft = {icao, callsign|null, lat|null, lon|null, altitude_ft|null, speed_kt|null,
+            heading|null, vrate_fpm|null, squawk|null, category|null (wake class, e.g. "Heavy"),
+            on_ground: bool, last_seen, messages: int, rssi|null,
+            pos_age: s|null (lat/lon are null once > 60 s old), seen_age: s,
+            reg|null, actype|null (ICAO type, e.g. "A321"), orig|null, dest|null (IATA/ICAO codes),
+            route_ok|null (false: position is far off that route, so it is probably stale)}
+            # reg/actype/orig/dest come from the adsbdb.com cache (setting online_lookup) and fill in
+            # a few seconds after an aircraft first appears; ADS-B itself carries no route.
+trail = [[lat, lon, altitude_ft|null, epoch]]  — thinned (≥120 m, ≥3 s apart); a gap > 90 s means a break
+AircraftDetail = Aircraft & {trail, profile, range_km|null,
+            info: {type, icao_type, manufacturer, registration, owner, owner_country, photo, photo_thumb}|null,
+            route: {callsign, iata_flight, airline, origin: Airport, destination: Airport, …}|null,
+            route_fit: {total_km, flown_km, remaining_km, progress: 0-1, off_route_km, plausible: bool}|null}
+Airport = {iata, icao, name, city, country, country_iso, lat, lon}
+AprsStation = {callsign, lat, lon, symbol: string, comment: string, last_seen, path: string, raw: string}
+RoamConfig = {steps: [{type, params, duration_s, enabled: bool}], running: bool, step_index: int|null, cycle: int}
+```
+
+`summary` is a human one-liner like `"-4.8°C 84% RH · battery ok"`.
+
+## WebSockets
+
+### `/ws/live` (JSON text frames, server → client)
+- `{"t":"status","d":Status}` — on connect and whenever it changes (≥ every 2 s)
+- `{"t":"event","d":Event}` — every new event (adsb events are throttled: one per aircraft per 30 s)
+- `{"t":"device","d":Device}` — a device was created/updated
+- `{"t":"log","d":{"ts","level":"info"|"warn"|"error","msg"}}` — backend/mission log lines
+- `{"t":"aircraft","d":[Aircraft]}` — whole tracked list, ≤ 1 Hz while adsb runs
+- `{"t":"sweep","d":SweepFrame}` — each completed sweep
+- `{"t":"hotspot","d":Hotspot}` — new or updated hotspot
+- `{"t":"roam","d":RoamConfig}` — roam progress
+
+### `/ws/spectrum` (binary, server → client), only produces data during the spectrum mission
+Each frame (~20 fps): little-endian
+`float64 center_hz | float64 rate | float32 offset_hz | float32 bandwidth_hz | float32 x N (power dB, FFT bins, lowest freq first; N = 2048)`
+Header is 24 bytes, then N float32.
+
+### `/ws/audio` (binary, server → client)
+Raw PCM **int16 little-endian mono, 48000 Hz**, chunks of ~50 ms, only while spectrum demod ≠ off and squelch open.
+Client should keep a small jitter buffer (~150–250 ms) and schedule AudioBuffers with an AudioContext.
