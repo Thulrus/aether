@@ -1,0 +1,9 @@
+.git
+.venv
+.claude
+.vscode
+data
+captures
+deploy/site.env
+deploy/SITE.md
+**/__pycache__

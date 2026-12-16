@@ -31,6 +31,30 @@ blacklisted; the `rtl-sdr` package usually does this) and that your user can acc
 Collected data goes to `data/aether.db` and recordings to `captures/`. Both are created on first run and are
 git-ignored.
 
+## Remote radio
+
+The dongle doesn't have to be on the machine that runs AETHER. A small computer where the antenna cable
+arrives (a Raspberry Pi is plenty) can run `rtl_tcp` plus a little agent, and AETHER on a server reads the IQ
+stream over the LAN. The full plan, with the checks, is [docs/REMOTE-RADIO.md](docs/REMOTE-RADIO.md).
+
+- **Radio host:** `radio/` holds the agent (`aether_radio.py`, standard library only), its systemd unit and
+  `install.sh` (installs `rtl-sdr`, a system user and the service; only the addresses you allow may connect).
+  The agent restarts rtl_tcp, clears the libusb -9 wedge with a USB reset, idles without a dongle, and answers
+  `GET /health`, `POST /reset` and `POST /restart` on port 8434.
+- **AETHER:** set `radio` to `{"mode": "remote", "host": "<radio host>", "port": 1234, "agent_port": 8434}`
+  (`PUT /api/radio`); `local` (the default) spawns the tools on this machine as before. Every mission works
+  remotely: rtl_433 and rtlamr connect to rtl_tcp directly, the waterfall and the survey use AETHER's rtl_tcp client,
+  APRS runs through a small FM demodulator in front of direwolf, and ADS-B feeds the samples to dump1090-fa
+  (included in the Docker image). The status bar shows `RADIO ● REMOTE` or what's wrong. If the radio host goes
+  away, missions fail with a plain message and Roam retries with backoff, resuming as soon as it's back.
+- **Server:** the `Dockerfile` builds AETHER with rtl_433, rtlamr, direwolf and dump1090-fa; `deploy/compose.yaml`
+  runs it with host networking. `AETHER_DATA_DIR` / `AETHER_CAPTURES_DIR` move the data out of the repo.
+- **Scripts** (`deploy/`, reading the git-ignored `deploy/site.env`; copy `site.env.example`): `deploy-radio.sh`,
+  `deploy-app.sh [--trial]`, `check-radio.sh`, `check-app.sh`, `pull-db.sh`. `tools/rtl_tcp_probe.py` tests the stream
+  over the network; `tools/fake_rtl_tcp.py` is a stand-in rtl_tcp for testing without a dongle.
+
+The survey is about half as fast over rtl_tcp: each hop waits out samples that were already in flight.
+
 ## Missions
 
 There is one dongle, so only one mission runs at a time. Starting one stops the current one.
@@ -106,9 +130,14 @@ aether/            Python backend (FastAPI)
   camera.py        Frigate car detections matched to tire-sensor timing (photos per car)
   spurs.py         learned dongle-spur mask
   rtlsdr.py        ctypes librtlsdr (used by the survey for fast hopping)
+  rtltcp.py        rtl_tcp client: remote radio, Live Spectrum, the remote survey
+  radio.py         where the radio is (local USB or a radio host), its health, USB reset
   store.py         SQLite (data/aether.db): events, devices, hotspots, sweeps
   missions/        one module per mission; each wraps a radio tool
 web/               frontend (plain ES modules, no build step)
+radio/             the radio-host agent, its systemd unit and installer
+deploy/            Docker compose file and the deploy/check scripts (site details in git-ignored site.env)
+tools/             rtl_tcp_probe.py (network stream test), fake_rtl_tcp.py (stand-in rtl_tcp)
 data/aether.db     everything collected
 captures/iq/       raw IQ recordings
 ```

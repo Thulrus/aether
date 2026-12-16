@@ -29,3 +29,6 @@ captures/
 deploy/site.env
 deploy/SITE.md
 .claude/settings.local.json
+
+# written by deploy/deploy-app.sh during a deploy
+DEPLOYED

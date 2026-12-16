@@ -1,0 +1,22 @@
+# AETHER on the app host. deploy/deploy-app.sh copies this to APP_DIR (e.g. ~/aether/compose.yaml)
+# next to src/ (the code), data/ and captures/. Values come from APP_DIR/.env (git-ignored there).
+name: aether
+services:
+  aether:
+    build: ./src
+    image: aether:local
+    container_name: aether
+    # host networking: AETHER binds 0.0.0.0:8433 and reaches the radio host, Home Assistant and
+    # Frigate on the LAN directly
+    network_mode: host
+    restart: unless-stopped
+    user: "${AETHER_UID:-1000}:${AETHER_GID:-1000}"
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./data:/data
+      - ./captures:/captures
+      # Home Assistant token: the folder, read-only, so a missing file can't turn into a directory.
+      # Set the AETHER homeassistant.token_file setting to /run/secrets/aether/ha_token.
+      - ${HA_TOKEN_DIR:-./secrets}:/run/secrets/aether:ro
+    stop_grace_period: 15s

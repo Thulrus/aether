@@ -1,5 +1,8 @@
 """Aircraft tracking: rtl_adsb (1090 MHz demodulator) + pyModeS decoding.
 
+With a remote radio, rtl_adsb can't read rtl_tcp, so a relay feeds rtl_tcp samples to dump1090-fa
+(`--ifile -`), which prints the same raw `*...;` frames. Both are separate programs; the decoding is ours.
+
 Position quality matters more than position count here. rtl_adsb hands over every frame it
 demodulates, including ones with bit errors, so:
 
@@ -13,6 +16,7 @@ Each aircraft keeps a thinned trail server-side, so the map can draw it whenever
 """
 
 import math
+import subprocess
 import threading
 import time
 from collections import deque
@@ -23,9 +27,11 @@ from pyModeS.util import crc
 from ..config import tool
 from ..flightinfo import route_fit
 from ..knowledge import aircraft_profile
+from ..rtltcp import RtlTcpClient
 from ..util import now_iso
 from .base import Mission, gain_args
 
+DUMP1090_RATE = 2_400_000  # dump1090-fa demodulates only at 2.4 Msps
 TRACK_TTL = 120          # drop aircraft not heard for this long
 POS_STALE = 60           # a position older than this is no longer shown on the map
 EVENT_EVERY = 30
@@ -66,9 +72,11 @@ class AdsbMission(Mission):
     defaults = {"gain": 49.6}
 
     def start(self):
-        if self.remote:
-            return self.fail("ADS-B is not yet available with a remote radio (rtl_adsb can't read rtl_tcp)")
-        if not tool("rtl_adsb"):
+        dev = self.rtl_device()
+        if dev and not tool("dump1090"):
+            return self.fail("ADS-B with a remote radio needs dump1090-fa (it is in the Docker image); "
+                             "rtl_adsb can't read rtl_tcp")
+        if not dev and not tool("rtl_adsb"):
             return self.fail("rtl_adsb not found (part of rtl-sdr)")
         self.aircraft: dict[str, dict] = {}
         self.lock = threading.Lock()
@@ -77,13 +85,41 @@ class AdsbMission(Mission):
         self.decoder = pms.PipeDecoder(surface_ref=self.ref) if self.ref else pms.PipeDecoder()
         self.msg_count = 0
         self.stats = {"frames": 0, "repaired": 0, "bad_crc": 0, "pos_ok": 0, "pos_rejected": 0}
-        args = [tool("rtl_adsb"), *gain_args(self.params.get("gain"))]
-        if self.ppm:
-            args += ["-p", self.ppm]
-        p = self.spawn(args)
+        if dev:  # rtl_tcp -> relay -> dump1090-fa (IQ on stdin, raw *...; frames on stdout, like rtl_adsb)
+            p = self.spawn([tool("dump1090"), "--device-type", "ifile", "--ifile", "-", "--iformat", "UC8",
+                            "--raw"], stdin=subprocess.PIPE, name="dump1090")
+            self.thread(self._relay, dev, p)
+        else:
+            args = [tool("rtl_adsb"), *gain_args(self.params.get("gain"))]
+            if self.ppm:
+                args += ["-p", self.ppm]
+            p = self.spawn(args)
         self.thread(self._read, p)
         self.thread(self._publisher)
         self.thread(self._mark_running, p)
+
+    def _relay(self, dev, p):
+        client = RtlTcpClient(*dev).connect()
+        try:
+            client.setup(freq=1_090_000_000, rate=DUMP1090_RATE, gain=self.params.get("gain"), ppm=self.ppm)
+            client.drain(0.1)  # samples from the previous client's tuning
+            while not self.stopping.is_set():
+                try:
+                    data = client.recv(262144)
+                except TimeoutError:
+                    continue
+                if not data:
+                    return self.fail(f"lost connection to rtl_tcp on the radio host {dev[0]}")
+                try:
+                    p.stdin.write(data)
+                except (BrokenPipeError, ValueError):
+                    return  # dump1090 exited; its watcher reports it
+        finally:
+            client.close()
+            try:
+                p.stdin.close()
+            except OSError:
+                pass
 
     def _mark_running(self, p):
         time.sleep(2)

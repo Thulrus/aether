@@ -1,0 +1,37 @@
+# AETHER radio host agent. Installed by radio/install.sh, which fills in the @...@ values.
+# It runs rtl_tcp for the dongle and a small health/reset API; AETHER on another machine connects to both.
+# Remove with:  sudo systemctl disable --now aether-radio
+
+[Unit]
+Description=AETHER radio agent (rtl_tcp + health API for a remote AETHER)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aether-radio
+Group=aether-radio
+# plugdev: the dongle's USB node (rtl-sdr udev rule), which usbreset also needs; video: vcgencmd
+SupplementaryGroups=plugdev video
+ExecStart=/usr/bin/python3 /opt/aether-radio/aether_radio.py --bind 0.0.0.0 --port @RTL_PORT@ --http-port @AGENT_PORT@ --usb-id @USB_ID@
+Restart=always
+RestartSec=5
+
+# This machine has more important jobs (DNS): stay in the background and small.
+Nice=10
+CPUWeight=50
+IOSchedulingClass=idle
+MemoryMax=200M
+
+# Neither rtl_tcp nor the API has authentication: only these addresses may connect (per unit, so it
+# covers the rtl_tcp child too) without touching the host firewall.
+IPAddressAllow=localhost @ALLOW@
+IPAddressDeny=any
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

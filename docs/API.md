@@ -98,6 +98,14 @@ Roam mode drives missions automatically; a manual mission start while roaming st
 - `POST /api/roam/focus` body `{focus: "cars"|"weather"|"meters"|"aircraft"|"aprs", minutes?: number|null}` → `Status`:
   Roam on one subject until stopped, or for `minutes` and then the full playlist. Survives a restart. `RoamConfig.focuses` lists them.
 - `GET /api/settings` → `{lat: number|null, lon: number|null, station_name: string, ppm: int}`; `PUT /api/settings` (any subset) → settings
+- `GET /api/radio` → `{mode: "local"|"remote", host, port, agent_port}`; `PUT /api/radio` (any subset) → same, 400 on a bad value.
+  Where the dongle is: `local` = USB on this machine (missions spawn rtl_tcp/rtl_433/… here), `remote` = rtl_tcp on a radio host
+  (`host:port`) with the aether-radio agent on `agent_port` (null: no agent, health unknown). Takes effect at the next mission start.
+- `GET /api/radio/health` → `{mode, ok, reachable, present, error, checked, host?, port?, agent?}`: checked now. `agent` is the radio
+  agent's own `/health` (rtl_tcp state, client, `ll_plus` buffer overruns, restarts, wedges, USB resets, host power/temperature/load).
+  While it isn't `ok`, missions fail at once with `error` ("radio host … not answering", "no dongle on the radio host").
+- `POST /api/radio/reset` → `{result, health}`: USB-reset the dongle (locally with `usbreset`, or through the agent). At most once a
+  minute: 429 otherwise.
 - `GET /api/bookmarks` → `[{id, name, freq_hz, demod, bandwidth_hz, notes}]`; `POST /api/bookmarks` (no id) → bookmark; `DELETE /api/bookmarks/{id}`
 - `GET /api/stats` → `{events_by_kind: {ism: n, ...}, events_per_hour: [[hour_iso, n], ... last 24], devices_by_kind: {...}, top_models: [[model, n], ...]}`
 
@@ -105,7 +113,8 @@ Roam mode drives missions automatically; a manual mission start while roaming st
 
 ```
 Status = {
-  radio: {present: bool, name: string},          // dongle detected
+  radio: {present: bool, name: string, mode: "local"|"remote", reachable: bool|null, error: string|null,
+          host?: string, client?: string|null},  // dongle detected (remote: as the radio agent last reported)
   mission: null | {type, params, started_at, state: "starting"|"running"|"error", error: string|null},
   roam: {running: bool, step_index: int|null, step_started_at, step_ends_at, cycle: int,
          focus: null | {id, name, icon, blurb, results, steps, until: epoch|null, started_at}},

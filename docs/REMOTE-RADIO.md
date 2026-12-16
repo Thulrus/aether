@@ -1,6 +1,7 @@
 # Remote radio: split AETHER into a radio host and an app host
 
-Status: **planned, not started** (written 2026-12-16). This page is the work order for the agent that builds it.
+Status: **Phase A built and tested against a stand-in rtl_tcp** (2026-12-16); radio-host install and the move pending.
+This page is the work order for the agent that builds it.
 
 ## Goal
 
@@ -192,6 +193,27 @@ Stop and report at the first failed check; don't push through.
    - **the owner's network notes** (SITE.md says where): the new service on the radio host (packages, unit, ports, how to check it, how to remove it) and the new port on the app host. Follow that project's own conventions; read its README first;
    - the project memory.
    - Commit (privacy check), then ask about pushing.
+
+## Findings in Phase A (2026-12-16)
+
+- **rtl_433 over rtl_tcp decodes exactly what it decodes from a file:** 11 of 11 ERT SCM, SCM+, IDM, NetIDM and R900 samples
+  from `rtl_433_tests` gave identical output through `tools/fake_rtl_tcp.py`. Hopping (`-H`) works over rtl_tcp too.
+- **rtl_433 sends rate, gain mode and frequency itself** (ppm only with `-p`). rtlamr doesn't set gain mode or ppm the way
+  rtl_tcp's CLI did, so the meters mission "primes" the dongle first (connect, set, disconnect). The dongle keeps the last
+  client's settings, which is why every remote client sets everything.
+- **The apt rtl_433 (25.02) is enough:** the meter protocols have the same numbers and names as 25.12 and are on by default,
+  and every decoder AETHER has ever logged exists in 25.02 (two were only renamed).
+- **ADS-B (option 1) works:** dump1090-fa built without SDR drivers reads UC8 IQ on `--ifile -` (no `--quiet`, which hides the
+  frames). It **demodulates only at 2.4 Msps**. Checked end to end in the image with synthetic DF17 frames.
+- **APRS relay:** checked end to end with a synthetic AX.25 packet. direwolf truncates long `-c` paths, so it now runs in the
+  data directory with `-c direwolf.conf`.
+- **Survey over rtl_tcp:** samples arrive in 256 KiB USB transfers (~55 ms at 2.4 Msps), and the socket also holds a
+  backlog. Without throwing those away a hop reads only the old frequency. The defaults (`settle_ms` 60 + `flush_kb` 256)
+  give ~124 ms per hop, about 55 s per 88–1000 MHz pass (vs ~27 s direct). Measure the real tuner with
+  `tools/rtl_tcp_probe.py RADIO --retune <strong FM station>,<empty channel> --gain 30`, then tune the defaults in `sweep.py`.
+  Roam's survey step (150 s, 3 passes) will then end after ~2.7 passes; that's fine.
+- **Radio host power:** its notes say nearly every under-voltage dip starts within 1 s of a single DNS health-check query: the
+  supply has almost no headroom. A powered hub for the dongle (and the better PSU/cable those notes recommend) matters.
 
 ## Rollback
 
