@@ -32,7 +32,7 @@ import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0"
+VERSION = "1.1"
 RESET_MIN_INTERVAL = 60  # s between USB resets, so a real fault can't loop on it
 WEDGE_LINES = 3          # this many -9 register errors within WEDGE_WINDOW s = wedged
 WEDGE_WINDOW = 10
@@ -138,8 +138,9 @@ class Agent:
             r = self.rtl
             if line.startswith("client accepted"):
                 parts = line.split()
-                r.update(client=parts[2] if len(parts) > 2 else "?", client_since=now_iso(),
-                         sessions=r["sessions"] + 1, ll_depth=0)
+                # rtl_tcp prints the client's reverse-DNS name; the address comes from the socket table
+                r.update(client=self.peer() or (parts[2] if len(parts) > 2 else "?"), client_since=now_iso(),
+                         sessions=r["sessions"] + 1, ll_depth=0, state="streaming")
                 self.log(line)
             elif line.startswith("all threads dead") or line.startswith("listening"):
                 if r["client"]:
@@ -172,6 +173,21 @@ class Agent:
                                       "to receive samples", "Found Rafael", "Disabled direct", "Tuner",
                                       "Supported gain", "[R82XX]")):
                 self.log(f"rtl_tcp: {line}")
+
+    def peer(self) -> str | None:
+        """The address of the client connected to rtl_tcp's port, from /proc/net/tcp (IPv4)."""
+        want = f":{self.args.port:04X}"
+        try:
+            with open("/proc/net/tcp") as f:
+                rows = f.read().splitlines()[1:]
+        except OSError:
+            return None
+        for row in rows:
+            cols = row.split()
+            if len(cols) > 3 and cols[1].upper().endswith(want) and cols[3] == "01":  # ESTABLISHED
+                h = cols[2].split(":")[0]
+                return ".".join(str(int(h[i:i + 2], 16)) for i in (6, 4, 2, 0))
+        return None
 
     def supervise(self):
         while True:

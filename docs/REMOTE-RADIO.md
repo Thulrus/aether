@@ -1,6 +1,7 @@
 # Remote radio: split AETHER into a radio host and an app host
 
-Status: **Phase A built and tested against a stand-in rtl_tcp** (2026-12-16); radio-host install and the move pending.
+Status: **live since 2026-12-16 16:31**: the dongle is on the radio host, AETHER runs in Docker on the app host.
+Phases A and B done except the 24-hour check (step 8); results below.
 This page is the work order for the agent that builds it.
 
 ## Goal
@@ -218,6 +219,20 @@ Stop and report at the first failed check; don't push through.
   change and a reboot of the DNS host, so it's left alone.
 - **Radio host power:** its notes say nearly every under-voltage dip starts within 1 s of a single DNS health-check query: the
   supply has almost no headroom. A powered hub for the dongle (and the better PSU/cable those notes recommend) matters.
+
+## Phase B results (2026-12-16)
+
+- **Stream:** 5 min at 2.4 Msps from the app host: 100.02 % of the bytes, worst 10 s window 99.73 %, longest gap 37 ms, no
+  `ll+`; 2.048 Msps: 100.10 %. DNS answer time unchanged (~1 ms), no new under-voltage (dongle on a powered hub).
+  rtl_tcp on the Pi 3 B: ~8 % of one core, ~3 MB.
+- **Decode:** 10 min of rtl_433 over the network at 915 MHz / 2.4 Msps heard 47 meters (the desktop's best 10-min slot: 47).
+  In AETHER: 190 meter decodes from 47 meters in its first 10 min (~1,140/h; desktop baseline hours 1,105 and 1,437).
+- **Missions:** all work remotely. Spectrum (waterfall, retune, 5 s recording = 24.0 MB); survey 88–1000 MHz in 60 s a pass
+  (27 s direct); ISM hop; rtlamr; APRS; ADS-B through dump1090-fa (8 aircraft in a minute).
+- **Retune:** the real R820T leaves at most 376 KiB (80 ms) of old samples after a retune (40 trials); the survey's
+  defaults drop ~540 KiB, so they stay.
+- **Recovery:** agent `POST /reset` mid-mission → streaming again in 10 s, by itself; container restart → Roam's focus
+  running again in 4 s. A radio-host reboot was not tested on purpose (it's the DNS server); the nightly window will.
 
 ## Rollback
 
