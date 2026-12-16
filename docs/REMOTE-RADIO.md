@@ -212,6 +212,10 @@ Stop and report at the first failed check; don't push through.
   give ~124 ms per hop, about 55 s per 88–1000 MHz pass (vs ~27 s direct). Measure the real tuner with
   `tools/rtl_tcp_probe.py RADIO --retune <strong FM station>,<empty channel> --gain 30`, then tune the defaults in `sweep.py`.
   Roam's survey step (150 s, 3 passes) will then end after ~2.7 passes; that's fine.
+- **No memory cgroup on Raspberry Pi OS:** the kernel runs without the memory controller, so the unit's `MemoryMax`
+  is not enforced (CPU weight, nice, I/O class and the IP allow-list are; the allow-list was tested). The real bound is
+  rtl_tcp's `-n 64` (at most 64 queued 256 KiB buffers, ~16 MB). Enabling the controller needs a kernel command-line
+  change and a reboot of the DNS host, so it's left alone.
 - **Radio host power:** its notes say nearly every under-voltage dip starts within 1 s of a single DNS health-check query: the
   supply has almost no headroom. A powered hub for the dongle (and the better PSU/cable those notes recommend) matters.
 

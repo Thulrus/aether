@@ -75,5 +75,5 @@ done
 curl -fsS -m 2 "http://127.0.0.1:$AGENT_PORT/health" | python3 -c '
 import json, sys
 h = json.load(sys.stdin)
-print(f"agent {h[\"version\"]} up: dongle {h[\"dongle\"]}, rtl_tcp {h[\"rtl_tcp\"][\"state\"]}")'
+print("agent", h["version"], "up: dongle", h["dongle"] + ", rtl_tcp", h["rtl_tcp"]["state"])'
 echo "install: done ($([ "$changed" = 1 ] && echo updated || echo unchanged))"
