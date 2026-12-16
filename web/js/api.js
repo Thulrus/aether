@@ -49,6 +49,7 @@ export const tune = (params, o) => withStatus(post('/api/tune', params, o));
 export const record = (on) => withStatus(post('/api/record', { on }));
 export const roamStart = () => withStatus(post('/api/roam/start'));
 export const roamStop = () => withStatus(post('/api/roam/stop'));
+export const roamFocus = (focus, minutes = null) => withStatus(post('/api/roam/focus', { focus, minutes }));
 
 export function qs(obj) {
   const p = new URLSearchParams();

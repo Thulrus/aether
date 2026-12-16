@@ -114,8 +114,13 @@ class IsmMission(Mission):
         self.params["rate"] = rate
         self.runner = Rtl433Runner(self, freqs[0])
         p = self.spawn(rtl433_args(freqs, rate, self.params["gain"], self.ppm, self.params["hop_s"]))
+        # when we were listening, per band: lets the vehicle timeline tell "not heard" from "not listening"
+        self.listen_ids = self.ctx.store.listen_open(freqs)
         self.thread(self._read, p)
         self.thread(self._mark_running, p)
+
+    def on_stop(self):
+        self.ctx.store.listen_close(getattr(self, "listen_ids", None))
 
     def headline(self):
         freqs = getattr(self, "freqs", None) or [float(self.params["freq_mhz"])]
@@ -225,6 +230,7 @@ class InvestigateMission(Mission):
             p = self.spawn(rtl433_args([f_mhz], default_rate(f_mhz), self.params["gain"], self.ppm),
                            watch=False)
             end = time.time() + float(self.params["dwell_s"])
+            listen_ids = self.ctx.store.listen_open([f_mhz])
             reader = self.thread(lambda: [runner.handle_line(r) for r in iter(p.stdout.readline, b"")])
             last_tick = 0.0
             while time.time() < end and not self.stopping.is_set() and p.poll() is None:
@@ -234,6 +240,7 @@ class InvestigateMission(Mission):
                     self.ctx.status_changed()
             self._terminate(p)
             reader.join(timeout=2)
+            self.ctx.store.listen_close(listen_ids)
             self.dwell_started = None
             if self.stopping.is_set():
                 return

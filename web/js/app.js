@@ -6,6 +6,7 @@ import { stopMission, roamStop, roamStart, startMission } from './api.js';
 import { audio } from './audio.js';
 import { openSettings } from './views/settings.js';
 import { describeMission, missionInfo, errorHint, cleanParams, ROAM_INFO } from './missions.js';
+import { focusRemaining } from './widgets/focus.js';
 import { toast } from './widgets/toast.js';
 
 import ops from './views/ops.js';
@@ -88,7 +89,13 @@ function renderHeader() {
     radio.title = 'No RTL-SDR dongle detected — plug it in.';
   }
   $('#chip-roam').classList.toggle('hidden', !s?.roam?.running);
-  if (s?.roam?.running) $('#chip-roam').className = 'chip chip-amber';
+  if (s?.roam?.running) {
+    const f = s.roam.focus;
+    const chip = $('#chip-roam');
+    chip.className = 'chip chip-amber';
+    chip.textContent = f ? `◎ ${f.name.toUpperCase()}` : '⟳ ROAM';
+    chip.title = f ? `Focused on ${f.name}, ${focusRemaining(f, serverNow())}` : 'Autonomous Roam is running';
+  }
 
   const rec = $('#chip-rec');
   if (s?.recording?.active) {
@@ -131,14 +138,17 @@ function renderStrip() {
   }
   const m = s?.mission;
   const ri = roamStepInfo();
-  const roamPart = ri ? `<span class="act-roam" title="Autonomous Roam is driving the radio">⟳ ROAM ${ri.index + 1}${ri.total ? '/' + ri.total : ''}
+  const focus = s?.roam?.running ? s.roam.focus : null;
+  const roamPart = focus ? `<span class="act-roam" title="Roam is focused on one subject">◎ FOCUS: ${esc(focus.name)} · ${esc(focusRemaining(focus, serverNow()))}</span>`
+    : ri ? `<span class="act-roam" title="Autonomous Roam is driving the radio">⟳ ROAM ${ri.index + 1}${ri.total ? '/' + ri.total : ''}
       ${ri.left !== null ? '· ' + fmtDuration(ri.left) + ' left' : ''}${ri.next ? ' · next: ' + esc(missionInfo(ri.next.type).name) : ''}</span>` : '';
+  const roamStopBtn = focus ? '<button class="btn btn-danger act-roamstop">■ END FOCUS</button>' : '<button class="btn btn-danger act-roamstop">■ STOP ROAM</button>';
 
   if (!m) {
     setStrip(el, 'idle', `<span class="act-ico dim">◌</span>
       <div class="act-main"><div class="act-head">${ri ? 'Roam is switching missions…' : 'Radio idle.'}</div>
       <div class="act-detail">${ri ? roamPart : 'Pick a mission on Overview, or open Live Spectrum to explore.'}</div></div>`,
-      ri ? '<button class="btn btn-danger act-roamstop">■ STOP ROAM</button>' : `
+      ri ? roamStopBtn : `
         <a class="btn" href="#ops">MISSIONS</a>
         <a class="btn" href="#spectrum">≋ LIVE SPECTRUM</a>
         <button class="btn btn-amber act-roamgo">⟳ ENGAGE ROAM</button>`);
@@ -154,7 +164,7 @@ function renderStrip() {
   let progress = '';
   if (mode === 'running' || mode === 'starting') {
     if (d.progress !== null) progress = `<div class="act-bar"><span style="width:${(d.progress * 100).toFixed(1)}%"></span></div>`;
-    else if (ri && ri.pct !== null) progress = `<div class="act-bar amber"><span style="width:${(ri.pct * 100).toFixed(1)}%"></span></div>`;
+    else if (ri && ri.pct !== null && !focus) progress = `<div class="act-bar amber"><span style="width:${(ri.pct * 100).toFixed(1)}%"></span></div>`;
     else if (m.type !== 'spectrum') progress = '<div class="act-bar indet"><span></span></div>';
   }
 
@@ -163,7 +173,7 @@ function renderStrip() {
     const hint = errorHint(m.error);
     detail = hint ? `<span class="act-hint">${esc(hint)}</span>` : '';
   } else {
-    detail = esc(d.detail || '');
+    detail = d.detail && d.detail !== d.headline ? esc(d.detail) : '';
   }
 
   const caps = a.captures === undefined || a.captures === null || ((m.type === 'spectrum' || m.type === 'sweep') && !a.captures) ? null : a.captures;
@@ -176,10 +186,10 @@ function renderStrip() {
   const results = info.results && !(current && info.results.hash === '#' + current.id)
     ? `<a class="btn" href="${info.results.hash}">VIEW ${esc(info.results.label.toUpperCase())} →</a>` : '';
   const actions = mode === 'error'
-    ? `<button class="btn btn-primary act-retry">↻ RETRY</button>${ri ? '<button class="btn btn-danger act-roamstop">■ STOP ROAM</button>' : '<button class="btn act-stop">DISMISS</button>'}`
+    ? `<button class="btn btn-primary act-retry">↻ RETRY</button>${ri ? roamStopBtn : '<button class="btn act-stop">DISMISS</button>'}`
     : mode === 'done'
       ? `${results}${ri ? '' : '<a class="btn" href="#ops">NEXT MISSION</a>'}`
-      : `${results}<button class="btn btn-danger act-stop" title="Stop this mission${ri ? ' and disengage Roam' : ''}">■ STOP</button>`;
+      : `${results}${focus ? roamStopBtn : `<button class="btn btn-danger act-stop" title="Stop this mission${ri ? ' and disengage Roam' : ''}">■ STOP</button>`}`;
 
   setStrip(el, mode, `
     <span class="act-ico">${icon}</span>
@@ -187,7 +197,7 @@ function renderStrip() {
       <div class="act-sub"><span class="act-pill p-${mode}">${pill}</span> ${mode === 'done' ? '' : fmtDuration(up)}</div></div>
     <div class="act-main">
       <div class="act-head" title="${esc(d.headline)}">${esc(d.headline)}</div>
-      <div class="act-detail">${detail}${roamPart ? (detail ? ' · ' : '') + roamPart : ''}</div>
+      <div class="act-detail${detail || roamPart ? "" : " hidden"}">${detail}${roamPart ? (detail ? ' · ' : '') + roamPart : ''}</div>
       ${progress}
     </div>
     <div class="act-stats">${counter}${last}</div>`, actions);
@@ -212,7 +222,8 @@ function bindStrip() {
         await stopMission();
         toast(wasRoam ? 'Mission stopped and Roam disengaged — radio idle.' : 'Mission stopped — radio idle.');
       } else if (b.classList.contains('act-roamstop')) {
-        await roamStop(); toast('Roam disengaged — radio idle.');
+        const wasFocus = state.status?.roam?.focus;
+        await roamStop(); toast(wasFocus ? 'Focus ended. Radio idle.' : 'Roam disengaged — radio idle.');
       } else if (b.classList.contains('act-roamgo')) {
         await roamStart(); toast(`${ROAM_INFO.name} engaged — it will cycle through the playlist on its own.`);
       } else if (b.classList.contains('act-retry')) {

@@ -180,3 +180,53 @@
   #view-spectrum .spec-side { overflow: visible; }
   .sx-tabs-panel { max-height: 420px; }
 }
+
+/* ---------- phones ---------- */
+@media (max-width: 760px) {
+  #view-spectrum .sx-head .view-sub { display: none; }
+  #view-spectrum .sx-top { gap: 10px 12px; padding: 10px; }
+  #view-spectrum .freq-block { min-width: 0; flex: 1 1 100%; }
+  #view-spectrum .freq-input { width: 100%; font-size: 30px; }
+  .sx-wander { flex: 1 1 100%; }
+  .sx-wander-row { width: 100%; }
+  .sx-wander-row .btn { flex: 1 1 0; justify-content: center; padding: 9px 4px; }
+  .sx-hint { display: none; }
+  .sx-row2 { flex-wrap: wrap; gap: 8px; }
+  .sx-context { flex: 1 1 100%; flex-wrap: wrap; row-gap: 6px; }
+  .sx-context .sx-ctx-desc { flex: 1 1 100%; white-space: normal; }
+  .sx-buttons { flex: 1 1 100%; }
+  .sx-buttons .btn { flex: 1 1 0; justify-content: center; padding: 9px 8px; }
+
+  /* taller waterfall; drag on it tunes, vertical swipes still scroll the page */
+  #view-spectrum .spec-display { min-height: 440px; }
+  #view-spectrum .fft-wrap { height: 110px; }
+  #view-spectrum .wf-wrap { min-height: 200px; }
+  #view-spectrum .fft-wrap, #view-spectrum .wf-wrap, .nav-canvas { touch-action: pan-y; }
+  .sx-nav { height: 64px; }
+  .sx-nav-bar .btn-xs { padding: 5px 10px; }
+  .sx-scan-status { flex: 1 1 100%; white-space: normal; }
+  .sx-scan-ctl select { max-width: 100%; flex: 1 1 100%; }
+
+  /* start panel: flows with the page (a nested full-height scroller swallowed swipes); the empty
+     waterfall behind it is hidden until the receiver runs. The soft "starting…" overlay stays on top. */
+  #view-spectrum .spec-overlay { padding: 8px; }
+  #view-spectrum .spec-overlay:not(.ov-soft) {
+    position: static; order: -1; overflow: visible; padding: 0 0 8px; background: none; backdrop-filter: none;
+  }
+  #view-spectrum .spec-display:has(.spec-overlay:not(.hidden):not(.ov-soft)) { min-height: 0; }
+  #view-spectrum .spec-display:has(.spec-overlay:not(.hidden):not(.ov-soft)) :is(.fft-wrap, .wf-wrap, .scale-ctl) { display: none; }
+  .sx-start { padding: 14px 12px; }
+  .ov-title { font-size: 15px; letter-spacing: 0.2em; }
+  .ov-row { flex-wrap: wrap; justify-content: center; }
+  .ov-row .btn { flex: 1 1 100%; justify-content: center; }
+  .sx-poi-grid { grid-template-columns: minmax(0, 1fr); }
+
+  /* guide / hits / bookmarks / recordings are the last panel: they flow with the page instead of a squeezed box */
+  #view-spectrum .spec-side { max-height: none; }
+  .sx-tabs-panel { max-height: none; flex: none; }
+  .sx-tab { flex: none; overflow: visible; }
+  .sx-tabs { position: sticky; top: -10px; z-index: 2; background: var(--panel2); }
+  .sx-tabs button { padding: 9px 2px; }
+  .sx-rx-row { grid-template-columns: 58px 48px minmax(0, 1fr) 54px; }
+  .sx-hit { padding: 7px 3px; }
+}

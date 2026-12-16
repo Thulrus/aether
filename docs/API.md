@@ -34,6 +34,27 @@ Roam mode drives missions automatically; a manual mission start while roaming st
 - `GET /api/devices/{key}` → `Device` + `{"recent": [Event] (50 newest)}` (key is URL-encoded)
 - `GET /api/devices/{key}/series?hours=24` → `{"fields": {"temperature_C": [[ts, value], ...], "humidity": [...], "rssi": [...]}}` — every numeric field seen in that device's data.
 - `PATCH /api/devices/{key}` body `{label?: string, favorite?: bool, notes?: string}` → `Device`
+- `GET /api/vehicles?hours=48` → `[Vehicle]`: tire sensors grouped into cars (yours first, then hidden last, newest first).
+  `Vehicle` = `{vehicle_id, pinned, name, mine, hidden, notes, model, make_hint, band: "315"|"433", grouped_by: "id"|"timing"|"single"|"you",
+  tires: [{key, id, psi, temperature_C, battery_ok, last_seen, count, low}], tires_heard, first_seen, last_seen, low_tire,
+  role: "resident"|"regular"|"visitor"|"passing"|"old", verdict, visits, presence (0–1), now: "here"|"away"|null,
+  timeline: [{s, e, state: "here"|"away"|"unknown", n, warm, moving}] (epoch seconds; gaps = not listening on that band),
+  changes: [{type: "left"|"arrived", after, before, warm?, sure}], candidates: [{key, id, vehicle_id, together}], range: {since, until},
+  camera: CameraMatch | null}`.
+  `CameraMatch` (null while Frigate isn't set up) = `{passes, hits, chance, p0, level: "none"|"possible"|"likely"|"strong"|"confirmed",
+  best: Candidate | null, photo: {id, camera, time, confirmed} | null, rejected: n, candidates: [Candidate]}`, where
+  `Candidate` = `{id (Frigate event id), camera, time, kind: "arrived"|"left"|"drove by", pass, gap (s), score, zones, shared}`.
+  A pass is a moment the car's sensors appeared or went quiet while AETHER was listening on both sides of it; a hit is a pass with a
+  moving car on camera (detection start−15 s … end+5 s); `chance` = P(this many hits by coincidence), from `p0`, the share of listening
+  time covered by detections. Matching always uses the last 35 days, whatever `hours` is. `shared`: other vehicles that claim the same photo.
+  `auto:…` ids are recomputed on every call; editing a vehicle pins it under a stable `v…` id.
+- `PATCH /api/vehicles/{id}?hours=` body `{name?, notes?, mine?, hidden?, sensors?: [device key], dash_psi?, photo?: event id | null,
+  photo_reject?: event id}` → `[Vehicle]`. `photo` confirms a camera candidate as this car (null undoes); `photo_reject` never suggests it again.
+- `GET /api/camera` → `{configured, ok, error, last_sync, events, url, user}` (never the password)
+- `PUT /api/camera` body `{url, user, password?}` → same: a Frigate viewer login; password left out keeps the stored one; `{url: null}` turns it off
+- `GET /api/camera/{event id}.jpg`: cropped snapshot of a Frigate detection, cached in `data/camera/` for good
+- `POST /api/vehicles/move?hours=` body `{sensor: device key, to: vehicle id | null}` → `[Vehicle]` (null: a car of its own)
+- `DELETE /api/vehicles/{id}?hours=` → `[Vehicle]`: forget a pinned vehicle's name/flags/grouping
 - `GET /api/hotspots?limit=100` → `[Hotspot]` strongest/most active first
 - `GET /api/sweep/latest` → `SweepFrame | null`
 - `GET /api/sweep/history?limit=60` → `{start_hz, stop_hz, bin_hz, rows: [{ts, db: [float...]}]}` (oldest first; same bin grid; empty rows list if none)
@@ -41,7 +62,9 @@ Roam mode drives missions automatically; a manual mission start while roaming st
 - `GET /api/aircraft/{icao}` → `AircraftDetail` (404 when not currently tracked)
 - `GET /api/map` → `{aircraft: [Aircraft & {trail}], aprs: [AprsStation], adsb_stats|null}` (aircraft include ones without a position yet)
 - `GET /api/roam` → `RoamConfig`; `PUT /api/roam` body `RoamConfig` (minus runtime fields) → `RoamConfig`
-- `POST /api/roam/start` → `Status`; `POST /api/roam/stop` → `Status`
+- `POST /api/roam/start` → `Status` (the full playlist; also leaves a focus); `POST /api/roam/stop` → `Status` (also ends a focus)
+- `POST /api/roam/focus` body `{focus: "cars"|"weather"|"meters"|"aircraft"|"aprs", minutes?: number|null}` → `Status`:
+  Roam on one subject until stopped, or for `minutes` and then the full playlist. Survives a restart. `RoamConfig.focuses` lists them.
 - `GET /api/settings` → `{lat: number|null, lon: number|null, station_name: string, ppm: int}`; `PUT /api/settings` (any subset) → settings
 - `GET /api/bookmarks` → `[{id, name, freq_hz, demod, bandwidth_hz, notes}]`; `POST /api/bookmarks` (no id) → bookmark; `DELETE /api/bookmarks/{id}`
 - `GET /api/stats` → `{events_by_kind: {ism: n, ...}, events_per_hour: [[hour_iso, n], ... last 24], devices_by_kind: {...}, top_models: [[model, n], ...]}`
@@ -52,7 +75,8 @@ Roam mode drives missions automatically; a manual mission start while roaming st
 Status = {
   radio: {present: bool, name: string},          // dongle detected
   mission: null | {type, params, started_at, state: "starting"|"running"|"error", error: string|null},
-  roam: {running: bool, step_index: int|null, step_started_at, step_ends_at, cycle: int},
+  roam: {running: bool, step_index: int|null, step_started_at, step_ends_at, cycle: int,
+         focus: null | {id, name, icon, blurb, results, steps, until: epoch|null, started_at}},
   recording: {active: bool, name: string|null, bytes: int},
   counts: {events: int, devices: int, events_last_hour: int, hotspots: int},
   server_time

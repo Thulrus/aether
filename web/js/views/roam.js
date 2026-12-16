@@ -2,6 +2,7 @@
 import { $, esc, fmtDuration, fmtInt, parseTs, ago } from '../util.js';
 import { on } from '../bus.js';
 import { get, put, post, roamStart, roamStop } from '../api.js';
+import { focusPickerHtml, bindFocusPicker, focusRemaining } from '../widgets/focus.js';
 import { state, serverNow } from '../store.js';
 import { emit } from '../bus.js';
 import { toast } from '../widgets/toast.js';
@@ -51,6 +52,10 @@ const view = {
           <div class="dim cycle-total"></div>
         </div>
       </div>
+      <div class="panel roam-focus-panel">
+        <div class="panel-title">FOCUS <span class="dim">· keep the radio on one subject instead of the playlist: until further notice, or for a while and then back to the playlist</span></div>
+        <div class="roam-focus"></div>
+      </div>
       <div class="panel roam-timeline-panel">
         <div class="panel-title">CYCLE TIMELINE <span class="dim rt-note"></span></div>
         <div class="roam-timeline"></div>
@@ -68,6 +73,7 @@ const view = {
 
     $('.rm-save', root).addEventListener('click', () => this.save());
     $('.rm-toggle', root).addEventListener('click', () => this.toggle());
+    bindFocusPicker($('.roam-focus', root), () => this.renderState());
     $('.rm-reset', root).addEventListener('click', () => this.reset());
     $('.add-step', root).addEventListener('click', () => {
       const t = $('.add-type', root).value;
@@ -185,8 +191,12 @@ const view = {
 
   async toggle() {
     const running = state.status?.roam?.running ?? this.cfg.running;
+    const focused = running && state.status?.roam?.focus;
     try {
-      if (running) {
+      if (focused) {
+        if (this.dirty && !(await this.save(true))) return;
+        await roamStart(); toast('Back to the full Roam playlist.');
+      } else if (running) {
         await roamStop();
         toast('Roam disengaged — radio idle.');
       } else {
@@ -207,14 +217,24 @@ const view = {
   renderState() {
     const r = state.status?.roam;
     const running = r?.running ?? this.cfg.running;
+    const focus = running ? r?.focus : null;
     const btn = $('.rm-toggle', this.root);
-    btn.textContent = running ? '■ DISENGAGE' : '⟳ ENGAGE ROAM';
-    btn.className = 'btn btn-huge rm-toggle ' + (running ? 'btn-danger' : 'btn-amber');
+    btn.textContent = focus ? '⟳ BACK TO PLAYLIST' : running ? '■ DISENGAGE' : '⟳ ENGAGE ROAM';
+    btn.className = 'btn btn-huge rm-toggle ' + (running && !focus ? 'btn-danger' : 'btn-amber');
+    const fkey = JSON.stringify([focus?.id, focus?.until, (state.roamCfg?.focuses || []).length]);
+    if (fkey !== this.focusKey) { this.focusKey = fkey; $('.roam-focus', this.root).innerHTML = focusPickerHtml(focus); }
     $('.cycle-total', this.root).textContent = `one cycle ≈ ${fmtDuration(this.enabledTotal())} (at most)`;
     const st = $('.roam-state', this.root);
     const now = serverNow();
     let left = null, pct = 0;
-    if (running && r) {
+    if (focus) {
+      const m = state.status?.mission;
+      st.innerHTML = `<span class="big-type amber">◎ FOCUS: ${esc(focus.name.toUpperCase())}</span>
+        <span class="kv"><span class="k">NOW</span><span class="v">${esc(missionInfo(m?.type || focus.steps[0]?.type).name)}</span></span>
+        <span class="kv"><span class="k">HOW LONG</span><span class="v">${esc(focusRemaining(focus, now))}</span></span>
+        ${m?.activity?.captures !== undefined ? `<span class="kv"><span class="k">CAPTURES</span><span class="v">${fmtInt(m.activity.captures)}</span></span>` : ''}
+        <span class="dim">The playlist below is paused. <a href="${esc(focus.results)}">See results →</a></span>`;
+    } else if (running && r) {
       const s0 = parseTs(r.step_started_at), e0 = parseTs(r.step_ends_at);
       left = e0 ? Math.max(0, (e0 - now) / 1000) : null;
       pct = s0 && e0 && e0 > s0 ? Math.min(1, (now - s0) / (e0 - s0)) : 0;
@@ -231,9 +251,9 @@ const view = {
     }
     this.cfg.running = running;
     if (r) { this.cfg.step_index = r.step_index; this.cfg.cycle = r.cycle; }
-    this.renderTimeline(running, pct, left);
+    this.renderTimeline(running && !focus, pct, left);
     this.root.querySelectorAll('.step').forEach((el) => {
-      const cur = running && Number(el.dataset.i) === this.cfg.step_index;
+      const cur = running && !focus && Number(el.dataset.i) === this.cfg.step_index;
       el.classList.toggle('current', cur);
       const c = el.querySelector('.step-count');
       if (c) c.textContent = cur && left !== null ? `▶ NOW · ${fmtDuration(left)} left` : '';

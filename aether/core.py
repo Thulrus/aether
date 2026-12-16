@@ -1,10 +1,12 @@
 """Application context: mission manager, roam (autonomous) scheduler, status."""
 
 import glob
+import json
 import threading
 import time
 
 from .bus import Bus
+from .camera import Camera
 from .flightinfo import FlightInfo
 from .missions import MISSIONS
 from .missions.base import reap_orphans
@@ -38,6 +40,28 @@ DEFAULT_ROAM = [
     {"type": "aprs", "params": {}, "duration_s": 180, "enabled": True},
 ]
 
+# Focus: Roam narrowed to one subject until further notice (or for a while, then back to the full playlist).
+# A one-step focus keeps its mission running without the restart gap a playlist step normally has.
+FOCUSES = [
+    {"id": "cars", "name": "Cars", "icon": "🚗", "results": "#devices?kind=vehicles",
+     "blurb": "Tire-pressure sensors and key fobs on 315 MHz, without a break, so the vehicle timeline "
+              "sees a car leave or arrive within a minute or two.",
+     "steps": [{"type": "ism", "params": {"freq_mhz": 315.0}, "duration_s": 600}]},
+    {"id": "weather", "name": "Weather", "icon": "🌡", "results": "#devices?kind=ism",
+     "blurb": "Home weather stations and thermometers on 433.92 MHz, every reading they send.",
+     "steps": [{"type": "ism", "params": {"freq_mhz": 433.92}, "duration_s": 600}]},
+    {"id": "meters", "name": "Utility meters", "icon": "ϟ", "results": "#devices?kind=meter",
+     "blurb": "Electric, gas and water meter readings on 900 MHz, continuously.",
+     "steps": [{"type": "meters", "params": {}, "duration_s": 600}]},
+    {"id": "aircraft", "name": "Aircraft", "icon": "✈", "results": "#map",
+     "blurb": "ADS-B on 1090 MHz: every plane in range, with smooth tracks on the map.",
+     "steps": [{"type": "adsb", "params": {}, "duration_s": 600}]},
+    {"id": "aprs", "name": "Ham / APRS", "icon": "📡", "results": "#map",
+     "blurb": "APRS packet beacons on 144.39 MHz: ham stations, weather posts and trackers.",
+     "steps": [{"type": "aprs", "params": {}, "duration_s": 600}]},
+]
+FOCUS_BY_ID = {f["id"]: f for f in FOCUSES}
+
 
 class App:
     def __init__(self):
@@ -48,6 +72,7 @@ class App:
         self.spurs = SpurMask(self.store, path="tcp")
         self.spurs_direct = SpurMask(self.store, path="direct")
         self.flightinfo = FlightInfo(self.store, enabled=lambda: self.store.settings().get("online_lookup", True))
+        self.camera = self.store.camera = Camera(self.store)
         self.lock = threading.RLock()
         self.mission = None
         self.roam = Roam(self)
@@ -151,22 +176,52 @@ class Roam:
         self.results: list = [None] * len(self.steps)  # last-run outcome per step
         self._stop = threading.Event()
         self._thread = None
+        self._step_sig: tuple = (None, None)
+        # {"id", "until": epoch or None, "started_at"}; kept in settings so a restart resumes it
+        self.focus: dict | None = None
+        saved = app.store.get_json("roam_focus")
+        if saved and saved.get("id") in FOCUS_BY_ID and (not saved.get("until") or saved["until"] > time.time()):
+            self.focus = saved
+
+    def focus_info(self):
+        if not self.focus:
+            return None
+        f = FOCUS_BY_ID[self.focus["id"]]
+        return {**{k: f[k] for k in ("id", "name", "icon", "results", "blurb")}, "steps": f["steps"],
+                "until": self.focus.get("until"), "started_at": self.focus.get("started_at")}
+
+    def active_steps(self) -> list:
+        return FOCUS_BY_ID[self.focus["id"]]["steps"] if self.focus else self.steps
 
     def brief(self):
         return {"running": self.running, "step_index": self.step_index,
                 "step_started_at": self.step_started_at, "step_ends_at": self.step_ends_at,
-                "cycle": self.cycle}
+                "cycle": self.cycle, "focus": self.focus_info() if self.running else None}
 
     def config(self):
         return {"steps": self.steps, "results": self.results, "next_index": self._next_index(),
+                "focuses": [{k: f[k] for k in ("id", "name", "icon", "results", "blurb", "steps")} for f in FOCUSES],
                 **self.brief()}
 
     def _next_index(self):
-        enabled = [i for i, s in enumerate(self.steps) if s.get("enabled", True)]
+        steps = self.active_steps()
+        enabled = [i for i, s in enumerate(steps) if s.get("enabled", True)]
         if not self.running or not enabled:
             return None
         later = [i for i in enabled if self.step_index is not None and i > self.step_index]
         return later[0] if later else enabled[0]
+
+    @staticmethod
+    def _sig(step) -> str:
+        return json.dumps([step["type"], step.get("params") or {}], sort_keys=True)
+
+    def _reuse(self, step):
+        """The running mission, if Roam started it for an identical step and it is still healthy."""
+        sig, m = self._step_sig
+        cur = self.app.mission
+        if cur is not None and cur is m and sig == self._sig(step) and cur.state in ("running", "starting"):
+            return cur
+        return None
 
     def set_steps(self, steps: list):
         clean = []
@@ -189,57 +244,95 @@ class Roam:
         self.app.bus.emit("roam", self.config())
         self.app.status_changed()
 
-    def start(self):
+    def start(self, focus: str | None = None, minutes: float | None = None):
+        """Engage Roam: the full playlist, or with `focus` one subject (for `minutes`, else until stopped).
+        Switching between the playlist and a focus keeps the current mission if the next step wants it too.
+        With no arguments while not running, a focus saved before a restart is resumed."""
+        if focus is not None and focus not in FOCUS_BY_ID:
+            raise KeyError(focus)
+        resuming = focus is None and minutes is None and not self.running and self.focus is not None
+        if not resuming:
+            if self.running and focus is None and self.focus is None:
+                return
+            self.focus = {"id": focus, "until": time.time() + minutes * 60 if minutes else None,
+                          "started_at": now_iso()} if focus else None
         if self.running:
-            return
+            self._halt()
+        self.app.store.put_json("roam_focus", self.focus)
         self._stop.clear()
         self.running = True
         self.cycle = 0
         self._thread = threading.Thread(target=self._run, daemon=True, name="roam")
         self._thread.start()
         self.app.store.put_json("roam_running", True)
-        self.app.log("ROAM: autonomous mode engaged")
+        if self.focus:
+            f = FOCUS_BY_ID[self.focus["id"]]
+            until = self.focus.get("until")
+            self.app.log(f"ROAM: focus on {f['name']} " + (
+                f"until {time.strftime('%H:%M', time.localtime(until))}, then the full playlist" if until
+                else "until further notice"))
+        else:
+            self.app.log("ROAM: autonomous mode engaged")
         self._emit()
 
-    def stop(self, stop_mission=True):
-        if not self.running:
-            return
+    def _halt(self):
         self._stop.set()
         if self._thread and self._thread is not threading.current_thread():
             self._thread.join(timeout=15)
         self.running = False
         self.step_index = self.step_started_at = self.step_ends_at = None
-        if not getattr(self.app, "shutting_down", False):  # a server restart keeps roam engaged
+
+    def stop(self, stop_mission=True):
+        if not self.running:
+            return
+        self._halt()
+        if not getattr(self.app, "shutting_down", False):  # a server restart keeps roam (and its focus) engaged
             self.app.store.put_json("roam_running", False)
+            self.focus = None
+            self.app.store.put_json("roam_focus", None)
         self.app.log("ROAM: autonomous mode disengaged")
         if stop_mission:
             with self.app.lock:
                 self.app._stop_current()
         self._emit()
 
+    def _focus_expired(self) -> bool:
+        until = (self.focus or {}).get("until")
+        if until and time.time() >= until:
+            self.app.log(f"ROAM: focus on {FOCUS_BY_ID[self.focus['id']]['name']} ended, back to the full playlist")
+            self.focus = None
+            self.app.store.put_json("roam_focus", None)
+            self._emit()
+            return True
+        return False
+
     def _run(self):
         while not self._stop.is_set():
-            enabled = [i for i, s in enumerate(self.steps) if s.get("enabled", True)]
+            steps = self.active_steps()
+            focused = self.focus is not None
+            enabled = [i for i, s in enumerate(steps) if s.get("enabled", True)]
             if not enabled:
                 self.app.log("ROAM: no enabled steps", "warn")
                 break
             for i in enabled:
                 if self._stop.is_set():
                     return
-                if i >= len(self.steps):
+                if i >= len(steps) or focused != (self.focus is not None):
                     break
-                step = self.steps[i]
+                step = steps[i]
                 self.step_index = i
                 self.step_started_at = now_iso()
                 end = time.time() + step["duration_s"]
                 self.step_ends_at = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(end))
                 self.step_ends_at = self.step_ends_at[:-2] + ":" + self.step_ends_at[-2:]
-                self.app.log(f"ROAM: step {i + 1}/{len(self.steps)} {step['type']} for {step['duration_s']} s")
-                m = None
-                try:
-                    m = self.app.start_mission(step["type"], step.get("params"), from_roam=True)
-                except Exception as e:  # noqa: BLE001
-                    self.app.log(f"ROAM: step failed to start: {e!r}", "error")
+                m = self._reuse(step)
+                if m is None:
+                    self.app.log(f"ROAM: step {i + 1}/{len(steps)} {step['type']} for {step['duration_s']} s")
+                    try:
+                        m = self.app.start_mission(step["type"], step.get("params"), from_roam=True)
+                    except Exception as e:  # noqa: BLE001
+                        self.app.log(f"ROAM: step failed to start: {e!r}", "error")
+                    self._step_sig = (self._sig(step), m)
                 self._emit()
                 error_since = None
                 while time.time() < end and not self._stop.wait(0.5):
@@ -252,7 +345,9 @@ class Roam:
                         error_since = error_since or time.time()
                         if time.time() - error_since > 5:
                             break
-                if i < len(self.results):
+                    if focused and self._focus_expired():
+                        break
+                if not focused and i < len(self.results):
                     self.results[i] = {
                         "captures": m.captures if m else 0, "new_devices": m.new_devices if m else 0,
                         "started_at": self.step_started_at, "ended_at": now_iso(),

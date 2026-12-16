@@ -7,6 +7,7 @@ import { barChart } from '../widgets/charts.js';
 import { eventRowHtml, EVENT_HEAD } from '../widgets/eventrow.js';
 import { toast } from '../widgets/toast.js';
 import { MISSIONS, MISSION_ORDER, ROAM_INFO, missionInfo, startHint } from '../missions.js';
+import { focusPickerHtml, bindFocusPicker } from '../widgets/focus.js';
 
 const MAX_FEED = 150;
 const GUIDE_KEY = 'aether.guide.hidden';
@@ -104,6 +105,8 @@ const view = {
       if (row) location.hash = '#devices/' + encodeURIComponent(row.dataset.key);
     });
     $('.mission-cards', root).addEventListener('click', (e) => this.onCardClick(e));
+    bindFocusPicker($('.mission-cards', root), () => this.renderCards(true));
+    on('roam-cfg', () => { if (this.visible) this.renderCards(); });
 
     on('status-changed', () => { if (this.visible) { this.renderCards(); this.renderCaptured(); } });
     const statsSoon = throttle(() => { if (this.visible) this.loadStats(); }, 5000);
@@ -139,7 +142,8 @@ const view = {
     const cur = s?.mission;
     const curActive = cur && (cur.state === 'running' || cur.state === 'starting');
     const roaming = !!s?.roam?.running;
-    const key = JSON.stringify([cur?.type, cur?.state, roaming, (state.presets || []).length]);
+    const focus = s?.roam?.focus || null;
+    const key = JSON.stringify([cur?.type, cur?.state, roaming, focus?.id, focus?.until, (state.presets || []).length, (state.roamCfg?.focuses || []).length]);
     if (!force && key === this.cardsKey) return;
     this.cardsKey = key;
 
@@ -150,8 +154,9 @@ const view = {
       const m = MISSIONS[type];
       const running = curActive && cur.type === type;
       let note = '';
-      if (!running && curActive) note = `Will stop ${esc(missionInfo(cur.type).name)}${roaming ? ' and disengage Roam' : ''}.`;
-      else if (!running && roaming) note = 'Will disengage Roam.';
+      const leave = focus ? 'end the focus' : 'disengage Roam';
+      if (!running && curActive) note = `Will stop ${esc(missionInfo(cur.type).name)}${roaming ? ' and ' + leave : ''}.`;
+      else if (!running && roaming) note = `Will ${leave}.`;
       const btn = running
         ? '<button class="btn btn-danger mc-stop">■ STOP</button>'
         : `<button class="btn ${curActive || roaming ? 'btn-amber' : 'btn-primary'} mc-start" data-type="${type}">${curActive || roaming ? '⇄ SWITCH TO' : '▶ START'}</button>`;
@@ -171,16 +176,23 @@ const view = {
       </div>`;
     };
 
-    const roamCard = `<div class="mcard roam ${roaming ? 'running' : ''}">
+    const focusCard = `<div class="mcard focus-card ${focus ? 'running' : ''}">
+        <div class="mc-top"><span class="mc-ico amber">◎</span><span class="mc-name">Focus</span>
+          ${focus ? `<span class="act-pill p-roam">${esc(focus.icon)} ${esc(focus.name.toUpperCase())}</span>` : ''}</div>
+        <div class="mc-blurb">${focus ? `Listening only for ${esc(focus.name.toLowerCase())}. ${esc(focus.blurb)} ${focus.until ? `Until ${new Date(focus.until * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}, then back to the full Roam playlist.` : 'Until further notice.'} <a href="${esc(focus.results)}">See results →</a>` : 'Keep the radio on one subject instead of rotating: pick what you care about right now. Survives a restart, like Roam.'}</div>
+        ${focusPickerHtml(focus)}
+      </div>`;
+
+    const roamCard = `<div class="mcard roam ${roaming && !focus ? 'running' : ''}">
         <div class="mc-top"><span class="mc-ico amber">${ROAM_INFO.icon}</span><span class="mc-name">${esc(ROAM_INFO.name)}</span>
-          ${roaming ? '<span class="act-pill p-roam">ENGAGED</span>' : ''}</div>
+          ${roaming && !focus ? '<span class="act-pill p-roam">ENGAGED</span>' : ''}</div>
         <div class="mc-blurb">${esc(ROAM_INFO.blurb)} Sweeps for hotspots, probes them, and rotates through every decoder.</div>
         <div class="mc-meta"><span>runs until you stop it</span><span>playlist → <a href="#roam">Roam</a></span></div>
         <div class="mc-foot">${roaming ? '' : curActive ? `<span class="mc-note">Will take over from ${esc(missionInfo(cur.type).name)}.</span>` : '<span class="grow"></span>'}
-          ${roaming ? '<span class="grow"></span><button class="btn btn-danger mc-roamstop">■ DISENGAGE</button>' : '<button class="btn btn-amber mc-roam">⟳ ENGAGE</button>'}</div>
+          ${roaming && !focus ? '<span class="grow"></span><button class="btn btn-danger mc-roamstop">■ DISENGAGE</button>' : `<button class="btn btn-amber mc-roam">${focus ? '⟳ BACK TO ROAM' : '⟳ ENGAGE'}</button>`}</div>
       </div>`;
 
-    host.innerHTML = MISSION_ORDER.map(card).join('') + roamCard;
+    host.innerHTML = MISSION_ORDER.map(card).join('') + roamCard + focusCard;
   },
 
   async onCardClick(e) {

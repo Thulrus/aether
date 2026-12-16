@@ -630,8 +630,8 @@ def meter_summary(n: dict) -> str:
 # ---------------------------------------------------------------- tire sensors → vehicles
 
 TPMS_MAKES = {
-    "Toyota": "Toyota / Lexus (Denso sensor)",
-    "PMV-107J": "Pacific PMV-107J: Toyota, Lexus, Subaru, Mazda",
+    "Toyota": "Toyota / Lexus (Pacific Industries PMV-C210 sensor)",
+    "PMV-107J": "Toyota / Lexus / Subaru (Pacific Industries PMV-107J sensor)",
     "Schrader": "Schrader: GM, Ford, Chrysler, Nissan and many others",
     "Schrader-EG53MA4": "Schrader EG53MA4: Chevrolet / GMC / Saab",
     "Schrader-SMD3MA4": "Schrader SMD3MA4: Subaru / Infiniti / Nissan / Renault",
@@ -651,56 +651,6 @@ def tire_psi(d: dict) -> float | None:
     if d.get("pressure_bar") is not None:
         return round(float(d["pressure_bar"]) * 14.5038, 1)
     return None
-
-
-def _hexid(v) -> int | None:
-    try:
-        return int(str(v), 16)
-    except ValueError:
-        return None
-
-
-def group_vehicles(tpms_devices: list[dict], id_window=0x20000) -> list[dict]:
-    """Cluster tire sensors into vehicles: same model and near-sequential IDs (sensors for one car
-    come from one production batch). Input: Device dicts (kind ism, TPMS)."""
-    by_model: dict[str, list] = {}
-    for d in tpms_devices:
-        by_model.setdefault(d["model"], []).append(d)
-    vehicles = []
-    for model, devs in by_model.items():
-        devs.sort(key=lambda d: (_hexid(d["last_data"].get("id")) is None, _hexid(d["last_data"].get("id")) or 0))
-        cluster: list = []
-        for d in devs:
-            hid = _hexid(d["last_data"].get("id"))
-            prev = _hexid(cluster[-1]["last_data"].get("id")) if cluster else None
-            if cluster and (hid is None or prev is None or hid - prev > id_window or len(cluster) >= 5):
-                vehicles.append(_vehicle(model, cluster))
-                cluster = []
-            cluster.append(d)
-        if cluster:
-            vehicles.append(_vehicle(model, cluster))
-    vehicles.sort(key=lambda v: v["last_seen"], reverse=True)
-    return vehicles
-
-
-def _vehicle(model: str, sensors: list[dict]) -> dict:
-    tires = []
-    for d in sensors:
-        ld = d["last_data"]
-        psi = tire_psi(ld)
-        tires.append({"key": d["key"], "id": ld.get("id"), "psi": psi, "temperature_C": ld.get("temperature_C"),
-                      "battery_ok": ld.get("battery_ok"), "last_seen": d["last_seen"], "count": d["count"],
-                      "low": psi is not None and 5 < psi < 25})
-    # a visit = a burst of transmissions; bursts more than 10 min apart are separate visits
-    ep = sorted(e for d in sensors for e in d.get("_epochs") or [])
-    sightings = (1 + sum(1 for a, b in zip(ep, ep[1:]) if b - a > 600)) if ep else 1
-    return {"vehicle_id": f"{model}:{min(str(t['id']) for t in tires)}", "model": model,
-            "make_hint": TPMS_MAKES.get(model, model), "tires": tires, "tires_heard": len(tires),
-            "first_seen": min(d["first_seen"] for d in sensors), "last_seen": max(d["last_seen"] for d in sensors),
-            "sightings": sightings, "low_tire": any(t["low"] for t in tires),
-            "verdict": ("Heard repeatedly: probably parked or living nearby" if sightings >= 3
-                        else "Heard twice: a neighbour, or a regular on this road" if sightings == 2
-                        else "Heard once: probably passing traffic")}
 
 
 # ---------------------------------------------------------------- what is on this frequency?

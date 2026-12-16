@@ -5,7 +5,7 @@ import re
 from contextlib import asynccontextmanager
 from datetime import datetime
 
-from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 
 from .bus import dumps
@@ -196,8 +196,60 @@ def patch_device(key: str, body: dict = Body(...)):
 
 
 @api.get("/api/vehicles")
-def get_vehicles():
-    return ctx().store.vehicles()
+def get_vehicles(hours: float = 48):
+    return ctx().store.vehicles(max(1.0, min(hours, 24 * 30)))
+
+
+@api.patch("/api/vehicles/{vid:path}")
+def patch_vehicle(vid: str, body: dict = Body(...), hours: float = 48):
+    """name, notes, mine, hidden, sensors. An automatically grouped vehicle becomes a fixed one."""
+    st = ctx().store
+    try:
+        st.update_vehicle(vid, body, st.vehicles(hours))
+    except KeyError:
+        raise HTTPException(404, "no such vehicle") from None
+    return st.vehicles(hours)
+
+
+@api.post("/api/vehicles/move")
+def move_vehicle_tire(body: dict = Body(...), hours: float = 48):
+    """Move one tire sensor {sensor, to}: to a vehicle id, or null for a vehicle of its own."""
+    st = ctx().store
+    try:
+        st.move_tire(str(body.get("sensor")), body.get("to") or None, st.vehicles(hours))
+    except KeyError:
+        raise HTTPException(404, "no such sensor or vehicle") from None
+    return st.vehicles(hours)
+
+
+@api.delete("/api/vehicles/{vid:path}")
+def unpin_vehicle(vid: str, hours: float = 48):
+    """Forget the user's grouping, name and flags for this vehicle; its tires go back to automatic grouping."""
+    if not ctx().store.unpin_vehicle(vid):
+        raise HTTPException(404, "not a saved vehicle")
+    return ctx().store.vehicles(hours)
+
+
+# ---------------------------------------------------------------- camera (Frigate) for vehicles
+
+@api.get("/api/camera")
+def camera_status():
+    """Frigate link: configured, ok, error, last_sync, events (no password)."""
+    return ctx().camera.public_status()
+
+
+@api.put("/api/camera")
+def camera_configure(body: dict = Body(...)):
+    """{url, user, password}: a Frigate viewer login. Leave password out to keep the stored one; url null turns it off."""
+    return ctx().camera.configure(body)
+
+
+@api.get("/api/camera/{eid}.jpg")
+def camera_image(eid: str):
+    img = ctx().camera.image(eid)
+    if img is None:
+        raise HTTPException(404, "no such photo")
+    return Response(img, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800, immutable"})
 
 
 @api.get("/api/hotspots")
@@ -276,6 +328,17 @@ def post_roam_reset():
 @api.post("/api/roam/start")
 def post_roam_start():
     ctx().roam.start()
+    return ctx().status()
+
+
+@api.post("/api/roam/focus")
+def post_roam_focus(body: dict = Body(...)):
+    """{focus: id, minutes?: number}: Roam on one subject, until stopped or for `minutes`, then the full playlist."""
+    minutes = body.get("minutes")
+    try:
+        ctx().roam.start(focus=str(body.get("focus")), minutes=float(minutes) if minutes else None)
+    except KeyError:
+        raise HTTPException(404, "no such focus") from None
     return ctx().status()
 
 

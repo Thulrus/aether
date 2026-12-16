@@ -9,9 +9,10 @@ import numpy as np
 
 from .bus import Bus, dumps
 from .config import DB_PATH
-from .knowledge import (aprs_details, aprs_summary, identify_freq, RTL433_METER_MODELS, classify, describe_fields, group_vehicles, meter_summary,
+from .knowledge import (aprs_details, aprs_summary, identify_freq, RTL433_METER_MODELS, classify, describe_fields, meter_summary,
                         normalize_meter, proximity)
 from .util import band_label, epoch_to_iso, now_iso
+from . import vehicles as veh
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -35,6 +36,9 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS bookmarks(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, freq_hz INTEGER, demod TEXT,
   bandwidth_hz INTEGER, notes TEXT);
+CREATE TABLE IF NOT EXISTS listen_log(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, start_epoch REAL, end_epoch REAL, freq_hz INTEGER, band TEXT);
+CREATE INDEX IF NOT EXISTS listen_end ON listen_log(end_epoch);
 CREATE TABLE IF NOT EXISTS aprs(
   callsign TEXT PRIMARY KEY, lat REAL, lon REAL, symbol TEXT, comment TEXT,
   last_seen TEXT, path TEXT, raw TEXT);
@@ -57,6 +61,7 @@ class Store:
     def __init__(self, bus: Bus, path=DB_PATH):
         self.bus = bus
         self.lock = threading.RLock()
+        self.camera = None  # set by core: Frigate photos for vehicles
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
@@ -71,6 +76,7 @@ class Store:
         self._migrate_meters()
         self._migrate_meter_sanity()
         self._migrate_aprs_summaries()
+        self._close_stale_listens()
 
     # ------------------------------------------------------------ migrations
 
@@ -173,20 +179,158 @@ class Store:
             (key, last["kind"], last["model"], first["ts"], last["ts"], agg["e1"], agg["n"], last["freq_hz"],
              last["rssi"], last["summary"], last["data"]))
 
-    def vehicles(self):
+    # ------------------------------------------------------------ vehicles (TPMS)
+
+    def listen_open(self, freqs_mhz) -> list[int]:
+        """rtl_433 started listening on these frequencies; returns listen_log ids to close later."""
+        ids, t = [], time.time()
+        with self.lock:
+            for f in freqs_mhz:
+                b = veh.band_of(float(f) * 1e6)
+                if b:
+                    cur = self.db.execute("INSERT INTO listen_log(start_epoch,end_epoch,freq_hz,band) VALUES(?,?,?,?)",
+                                          (t, None, int(float(f) * 1e6), b))
+                    ids.append(cur.lastrowid)
+            self._commit(force=True)
+        return ids
+
+    def listen_close(self, ids):
+        if not ids:
+            return
+        with self.lock:
+            self.db.executemany("UPDATE listen_log SET end_epoch=? WHERE id=?", [(time.time(), i) for i in ids])
+            self._commit(force=True)
+
+    def _close_stale_listens(self):
+        """A session left open by a crash ended, at the latest, at its last decode on that band."""
+        with self.lock:
+            for r in self.db.execute("SELECT id, start_epoch, band FROM listen_log WHERE end_epoch IS NULL").fetchall():
+                last = self.db.execute("SELECT MAX(epoch) FROM events WHERE kind='ism' AND epoch>=?",
+                                       (r["start_epoch"],)).fetchone()[0]
+                self.db.execute("UPDATE listen_log SET end_epoch=? WHERE id=?", (last or r["start_epoch"], r["id"]))
+            self.db.commit()
+
+    def vehicle_pins(self) -> list[dict]:
+        return self.get_json("vehicle_pins") or []
+
+    def vehicles(self, hours: float = 48):
+        """Tire sensors grouped into vehicles, each with a presence timeline over the last `hours`."""
+        now = time.time()
+        since = now - hours * 3600
         devs = [d for d in self.devices(kind="ism") if (d.get("profile") or {}).get("category") == "tpms"]
-        if devs:
-            keys = [d["key"] for d in devs]
-            with self.lock:
-                rows = self.db.execute(
-                    f"SELECT device_key, epoch FROM events WHERE device_key IN ({','.join('?' * len(keys))})",
-                    keys).fetchall()
-            epochs: dict[str, list] = {}
-            for r in rows:
-                epochs.setdefault(r["device_key"], []).append(r["epoch"])
-            for d in devs:
-                d["_epochs"] = epochs.get(d["key"], [])
-        return group_vehicles(devs)
+        events: dict[str, list] = {}
+        readings: dict[str, dict] = {}
+        with self.lock:
+            if devs:
+                keys = [d["key"] for d in devs]
+                for r in self.db.execute(
+                        f"SELECT device_key, epoch, freq_hz, data FROM events WHERE epoch>=? AND device_key IN "
+                        f"({','.join('?' * len(keys))}) ORDER BY epoch", [since, *keys]):
+                    d = json.loads(r["data"] or "{}")
+                    rd = veh.reading(d)
+                    acc = readings.setdefault(r["device_key"], {"good": None, "bad_n": 0, "bad_why": None})
+                    if rd["bad"]:  # a corrupt decode: neither its values nor its timing count
+                        acc["bad_n"] += 1
+                        acc["bad_why"] = rd["bad"]
+                        continue
+                    acc["good"] = rd
+                    events.setdefault(r["device_key"], []).append(
+                        (r["epoch"], veh.band_of(r["freq_hz"]), rd["temperature_C"], bool(d.get("moving"))))
+            logged = [(r[0], r[1] if r[1] is not None else now, r[2])
+                      for r in self.db.execute("SELECT start_epoch, end_epoch, band FROM listen_log "
+                                               "WHERE COALESCE(end_epoch, start_epoch)>=? OR end_epoch IS NULL", (since,))]
+            decodes = [(r[0], veh.band_of(r[1])) for r in self.db.execute(
+                "SELECT epoch, freq_hz FROM events WHERE kind='ism' AND epoch>=? AND "
+                "((freq_hz BETWEEN 313500000 AND 316500000) OR (freq_hz BETWEEN 432500000 AND 435500000))", (since,))]
+        windows = veh.listen_windows(logged, decodes, since, now)
+        pins = self.vehicle_pins()
+        out = veh.build(devs, events, windows, pins, since, now, readings)
+        if self.camera:
+            self.camera.attach(out, pins)
+        return out
+
+    def _save_pins(self, pins):
+        pins = [p for p in pins if p.get("sensors")]
+        self.put_json("vehicle_pins", pins)
+        return pins
+
+    @staticmethod
+    def _ensure_pin(pins: list, vid: str, current: list[dict]) -> dict:
+        """The pin for vehicle `vid`; an auto-grouped vehicle is pinned with its current sensors."""
+        pin = next((p for p in pins if p["id"] == vid), None)
+        if pin is None:
+            v = next((v for v in current if v["vehicle_id"] == vid), None)
+            if v is None:
+                raise KeyError(vid)
+            pin = {"id": f"v{int(time.time() * 1000):x}{len(pins)}", "model": v["model"],
+                   "sensors": [t["key"] for t in v["tires"]]}
+            pins.append(pin)
+        return pin
+
+    def update_vehicle(self, vid: str, body: dict, current: list[dict]) -> str:
+        """Name / mark mine / hide / set the sensors of a vehicle. An auto-grouped vehicle becomes pinned."""
+        pins = self.vehicle_pins()
+        pin = self._ensure_pin(pins, vid, current)
+        for f in ("name", "notes"):
+            if f in body:
+                pin[f] = str(body[f]).strip() or None if body[f] is not None else None
+        for f in ("mine", "hidden"):
+            if f in body:
+                pin[f] = bool(body[f])
+        if "dash_psi" in body:  # what the car's own display says: scale this car's readings to match
+            raw = [t["psi_raw"] for v in current if v["vehicle_id"] == vid for t in v["tires"] if t.get("psi_raw")]
+            dash = body["dash_psi"]
+            if dash in (None, "", 0) or not raw:
+                pin.pop("psi_scale", None)
+            else:
+                pin["psi_scale"] = round(float(dash) / (sum(raw) / len(raw)), 4)
+        if "photo" in body:  # the user confirms which camera photo shows this car (None: undo)
+            ph = body["photo"]
+            if not ph:
+                pin.pop("photo", None)
+            else:
+                c = next((c for v in current if v["vehicle_id"] == vid
+                          for c in ((v.get("camera") or {}).get("candidates") or []) if c["id"] == ph), None)
+                if c is None:
+                    raise KeyError(ph)
+                pin["photo"] = {"id": c["id"], "camera": c["camera"], "time": c["time"], "confirmed": time.time()}
+        if body.get("photo_reject"):  # "that's not this car": never suggest that photo again
+            ph = str(body["photo_reject"])
+            pin["photo_rejects"] = list(dict.fromkeys([*(pin.get("photo_rejects") or []), ph]))
+            if (pin.get("photo") or {}).get("id") == ph:
+                pin.pop("photo")
+        if "sensors" in body:
+            want = [str(k) for k in body["sensors"]]
+            for p in pins:  # a sensor belongs to one vehicle only
+                p["sensors"] = [k for k in p["sensors"] if k not in want]
+            pin["sensors"] = want
+        self._save_pins(pins)
+        return pin["id"]
+
+    def move_tire(self, sensor: str, to: str | None, current: list[dict]) -> str:
+        """Move one sensor into vehicle `to` (None: a vehicle of its own). Both vehicles become pinned,
+        so the automatic grouping can't undo the move."""
+        src = next((v for v in current if any(t["key"] == sensor for t in v["tires"])), None)
+        if src is None:
+            raise KeyError(sensor)
+        pins = self.vehicle_pins()
+        self._ensure_pin(pins, src["vehicle_id"], current)
+        if to:
+            dst = self._ensure_pin(pins, to, current)
+        else:
+            dst = {"id": f"v{int(time.time() * 1000):x}{len(pins)}", "model": src["model"], "sensors": []}
+            pins.append(dst)
+        for p in pins:
+            p["sensors"] = [k for k in p["sensors"] if k != sensor]
+        dst["sensors"].append(sensor)
+        self._save_pins(pins)
+        return dst["id"]
+
+    def unpin_vehicle(self, vid: str) -> bool:
+        pins = self.vehicle_pins()
+        keep = [p for p in pins if p["id"] != vid]
+        self._save_pins(keep)
+        return len(keep) != len(pins)
 
     def _commit(self, force=False):
         # Batch commits: at most every 0.5 s under load.
@@ -447,11 +591,12 @@ class Store:
                         "text": f"{len(meters)} utility meters ({parts}) reporting their readings"})
         veh = self.vehicles()
         if veh:
-            parked = sum(1 for v in veh if v["sightings"] >= 3)
+            veh = [v for v in veh if not v["hidden"]]
+            parked = sum(1 for v in veh if v["role"] == "resident")
             low = sum(1 for v in veh if v["low_tire"])
             t = f"{len(veh)} cars identified by their tire sensors"
             if parked:
-                t += f", {parked} heard again and again (parked nearby)"
+                t += f", {parked} parked here regularly"
             if low:
                 t += f", {low} with a low tire"
             out.append({"icon": "🚗", "href": "#devices?kind=vehicles", "text": t})

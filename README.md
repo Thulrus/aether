@@ -48,6 +48,10 @@ There is one dongle, so only one mission runs at a time. Starting one stops the 
 **Roam** (autonomous mode) loops through a playlist of these missions unattended. The default playlist
 takes about 20 minutes per cycle. Edit it on the ROAM page.
 
+**Focus** narrows Roam to one subject (cars, weather, utility meters, aircraft or ham/APRS) and keeps that
+mission running without a break, until further notice or for a set time before returning to the full playlist.
+Pick one on the Overview or ROAM page. Like Roam, it resumes after a restart.
+
 ## Views
 
 - **OVERVIEW**: what's running, what it's capturing, live intercept feed.
@@ -55,7 +59,11 @@ takes about 20 minutes per cycle. Edit it on the ROAM page.
   **SEEK ▶** jumps to the next real signal and **SCAN** patrols a range, stopping on each one (hits list).
 - **DEVICES**: every decoded transmitter, labelled with what it is (weather station, tire sensor, gas meter,
   aircraft registration/operator…). The drawer explains each field in plain English, how often the device reports
-  and roughly how far away it is. **VEHICLES** groups tire-pressure sensors into cars and flags low tires.
+  and roughly how far away it is. **VEHICLES** groups tire-pressure sensors into cars, shows a timeline of when
+  each car was here (arrivals, departures, warm tires after a drive) and flags low tires; name a car, mark it as yours, or
+  move a tire between cars. With a [Frigate](https://frigate.video/) viewer login (Station Settings), each car also gets
+  the camera photo of the car that was on camera when its sensors arrived, left or drove by, with how unlikely that
+  timing is by chance; confirm or reject the photo.
 - **SWEEP**: survey heatmap, hotspot table with identities, Hotspot Probe.
 - **MAP** · **ROAM** (autopilot playlist, timeline, per-step results) · **LOG**.
 
@@ -86,7 +94,9 @@ aether/            Python backend (FastAPI)
   core.py          mission manager, Roam scheduler, status
   dsp.py           FFT + NFM/WFM/AM demodulators
   knowledge.py     device identification: categories, field glossary, ERT meters, aircraft
-                   registrations, TPMS vehicles, frequency → channel-plan identity
+                   registrations, frequency → channel-plan identity
+  vehicles.py      tire sensors → cars, and when each car was here (from the listen_log)
+  camera.py        Frigate car detections matched to tire-sensor timing (photos per car)
   spurs.py         learned dongle-spur mask
   rtlsdr.py        ctypes librtlsdr (used by the survey for fast hopping)
   store.py         SQLite (data/aether.db): events, devices, hotspots, sweeps

@@ -1046,6 +1046,7 @@ const view = {
     const hl = $('.hover-line', this.root), hr = $('.hover-readout', this.root);
     let dragging = false;
     let pan = null;   // {x, center, el}
+    let touch = null; // {x, el} while a finger is down and hasn't committed to a tap or drag
 
     const xToOffset = (clientX, el) => {
       const r = el.getBoundingClientRect();
@@ -1056,7 +1057,12 @@ const view = {
     const panTargets = () => [this.wf, this.fftCanvas];
 
     for (const el of [wrap, fftWrap]) {
-      el.addEventListener('mousedown', (e) => {
+      el.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'touch') {
+          // Touch: wait for a tap or a sideways drag, so scrolling the page across the waterfall doesn't retune
+          touch = { x: e.clientX, el };
+          return;
+        }
         if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
           // Pan: drag the whole view (retunes the center on release)
           pan = { x: e.clientX, center: this.p.center_hz, w: el.getBoundingClientRect().width };
@@ -1070,7 +1076,9 @@ const view = {
         e.preventDefault();
       });
       el.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
-      el.addEventListener('mousemove', (e) => {
+      el.addEventListener('pointermove', (e) => {
+        if (touch && !dragging && Math.abs(e.clientX - touch.x) > 6) dragging = true;
+        if (e.pointerType === 'touch' && !dragging) return;
         const off = xToOffset(e.clientX, el);
         const r = el.getBoundingClientRect();
         const x = e.clientX - r.left;
@@ -1089,21 +1097,35 @@ const view = {
         }
         if (dragging) this.setOffset(snap(off));
       });
-      el.addEventListener('mouseleave', () => { hl.classList.add('hidden'); hr.classList.add('hidden'); });
+      el.addEventListener('pointerleave', () => { hl.classList.add('hidden'); hr.classList.add('hidden'); });
       el.addEventListener('wheel', (e) => {
         e.preventDefault();
         const mult = e.shiftKey ? 10 : 1;
         this.setOffset(this.curOffset() + (e.deltaY < 0 ? 1 : -1) * this.step * mult);
       }, { passive: false });
     }
-    window.addEventListener('mousemove', (e) => {
+    window.addEventListener('pointermove', (e) => {
       if (!pan) return;
       const dx = e.clientX - pan.x;
       for (const c of panTargets()) c.style.transform = `translateX(${dx}px)`;
       const c = pan.center - (dx / pan.w) * this.p.rate;
       $('.freq-sub', this.root).innerHTML = `PAN → CENTER <b>${fmtMHz(c, 3)}</b> · release to retune`;
     });
-    window.addEventListener('mouseup', () => {
+    window.addEventListener('pointercancel', () => {
+      // the browser took the gesture over (a vertical scroll): drop it without retuning
+      touch = null;
+      if (dragging) { dragging = false; this.sendOffsetNow(this.curOffset()); }
+      hl.classList.add('hidden'); hr.classList.add('hidden');
+    });
+    window.addEventListener('pointerup', (e) => {
+      if (touch) {
+        const t = touch; touch = null;
+        if (!dragging) this.setOffset(snap(xToOffset(e.clientX, t.el)));
+        dragging = false;
+        this.sendOffsetNow(this.curOffset());
+        hl.classList.add('hidden'); hr.classList.add('hidden');
+        return;
+      }
       if (pan) {
         const p = pan; pan = null;
         const dx = parseFloat((this.wf.style.transform.match(/-?[\d.]+/) || [0])[0]) || 0;

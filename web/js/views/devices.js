@@ -1,7 +1,8 @@
 // DEVICES: catalog of discovered emitters + detail drawer.
 import { $, esc, ago, fmtMHz, fmtInt, fmtDateTime, kindBadge, rssiBar, debounce, throttle, KIND_ICON, KIND_HELP, parseHash, parseTs } from '../util.js';
 import { on } from '../bus.js';
-import { get, patch, qs } from '../api.js';
+import { get, patch, post, del, qs, roamFocus } from '../api.js';
+import { state } from '../store.js';
 import { timeChart, C } from '../widgets/charts.js';
 import { eventRowHtml, EVENT_HEAD } from '../widgets/eventrow.js';
 import { toast } from '../widgets/toast.js';
@@ -10,6 +11,12 @@ const FILTER_KINDS = ['all', 'ism', 'meter', 'adsb', 'aprs', 'vehicles'];
 const KIND_LABEL = { all: 'ALL', ism: 'SENSORS', meter: 'METERS', adsb: 'AIRCRAFT', aprs: 'HAM', vehicles: 'VEHICLES' };
 const NEW_MS = 10 * 60 * 1000;
 const CHART_COLORS = [C.cyan, C.green, C.amber, '#c38bff', '#ff7ac6', '#7ad7ff'];
+
+const clock = (epoch) => {
+  const d = new Date(epoch * 1000);
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  return Date.now() - d.getTime() > 20 * 3600 * 1000 ? `${d.toLocaleDateString([], { weekday: 'short' })} ${hm}` : hm;
+};
 
 const view = {
   id: 'devices', label: 'DEVICES', icon: '◈',
@@ -24,7 +31,7 @@ const view = {
       <div class="view-head"><h1>DEVICES</h1><span class="view-sub">every transmitter AETHER has decoded · one row per device, updated live · click for history</span>
         <span class="grow"></span><span class="dev-count dim"></span></div>
       <div class="toolbar">
-        <div class="seg kind-seg">${FILTER_KINDS.map((k) => `<button data-k="${k}" class="${k === 'all' ? 'on' : ''}" title="${esc(k === 'all' ? 'Every device heard' : k === 'vehicles' ? 'Tire-pressure sensors grouped into cars' : KIND_HELP[k] || '')}">${k === 'all' ? 'ALL' : k === 'vehicles' ? '🚗 VEHICLES' : (KIND_ICON[k] + ' ' + KIND_LABEL[k])}</button>`).join('')}</div>
+        <div class="seg kind-seg">${FILTER_KINDS.map((k) => `<button data-k="${k}" class="${k === 'all' ? 'on' : ''}" title="${esc(k === 'all' ? 'Every device heard' : k === 'vehicles' ? 'Tire-pressure sensors grouped into cars, with when each was here' : KIND_HELP[k] || '')}">${k === 'all' ? 'ALL' : k === 'vehicles' ? '🚗 VEHICLES' : (KIND_ICON[k] + ' ' + KIND_LABEL[k])}</button>`).join('')}</div>
         <input class="search" placeholder="search model, id, label…">
         <label class="mini-check"><input type="checkbox" class="fav-only"> ★ ONLY</label>
         <span class="grow"></span>
@@ -54,7 +61,7 @@ const view = {
       const b = e.target.closest('button[data-k]');
       if (b) this.setKind('all');
     });
-    $('.search', root).addEventListener('input', debounce((e) => { this.q = e.target.value.trim(); this.load(); }, 250));
+    $('.search', root).addEventListener('input', debounce((e) => { this.q = e.target.value.trim(); if (this.kind === 'vehicles') this.renderVehicles(); else this.load(); }, 250));
     $('.sort-sel', root).addEventListener('change', (e) => { this.sort = e.target.value; this.load(); });
     $('.fav-only', root).addEventListener('change', (e) => { this.favOnly = e.target.checked; this.render(); });
     $('.d-close', root).addEventListener('click', () => this.closeDrawer());
@@ -69,8 +76,24 @@ const view = {
     });
 
     const rerender = throttle(() => { if (this.visible) this.render(); }, 1000);
+    // not while the browser tab is in the background: it's reloaded when the tab comes back
+    const refreshVehicles = throttle(() => { if (this.visible && !document.hidden && this.kind === 'vehicles' && !this.veh.editing) this.loadVehicles(); }, 15000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && this.visible && this.kind === 'vehicles' && !this.veh.editing) this.loadVehicles(); });
+    const vehPanel = $('.veh-panel', root);
+    this.veh.tip = document.createElement('div');
+    this.veh.tip.className = 'veh-tip';
+    this.veh.tip.hidden = true;
+    document.body.appendChild(this.veh.tip);
+    vehPanel.addEventListener('mousemove', (e) => this.tlHover(e));
+    vehPanel.addEventListener('mouseleave', () => { this.veh.tip.hidden = true; });
+    let lastW = 0;
+    new ResizeObserver(() => {
+      const w = vehPanel.clientWidth;
+      if (w && w !== lastW) { lastW = w; this.drawTimelines(); }
+    }).observe(vehPanel);
     on('device', (d) => {
       if (!d || !d.key) return;
+      if ((d.profile || {}).category === 'tpms') refreshVehicles();
       const isNew = !this.devices.has(d.key);
       this.devices.set(d.key, { ...this.devices.get(d.key), ...d, _flash: Date.now() });
       if (isNew && this.visible) this.render(); else rerender();
@@ -186,28 +209,329 @@ const view = {
     el.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { this.cat = b.dataset.cat || null; this.render(); }));
   },
 
+  // ---------------------------------------------------------------- vehicles (TPMS)
+
+  veh: { hours: 48, filter: 'all', showHidden: false, list: [], editing: false, helpOpen: null, pick: {}, cam: null },
+
   async loadVehicles() {
     $('.table-panel', this.root).classList.add('hidden');
     const el = $('.veh-panel', this.root);
     el.classList.remove('hidden');
     $('.cat-strip', this.root).innerHTML = '';
-    let list = [];
-    try { list = await get('/api/vehicles', { quiet: true }) || []; } catch { /* ignore */ }
-    $('.dev-count', this.root).textContent = `${list.length} vehicles`;
-    el.innerHTML = `<div class="veh-intro dim">Since 2007, every car sold in the US has a tire-pressure (TPMS) sensor in each wheel. Each one broadcasts its own ID with pressure and temperature on 315 or 433 MHz while the car is moving. Sensors from the same car usually have consecutive IDs, so AETHER groups them. A car heard on several different occasions is probably parked or driven nearby; one heard once is most likely passing traffic.</div>` +
-      (list.length ? list.map((v) => `
-      <div class="veh ${v.low_tire ? 'veh-low' : ''}">
-        <div class="veh-head"><span class="veh-icon">🚗</span><b>${esc(v.make_hint || v.model)}</b>
-          <span class="dim mono">${esc(v.vehicle_id)}</span><span class="grow"></span>
+    try {
+      const [list, cam] = await Promise.all([
+        get('/api/vehicles' + qs({ hours: this.veh.hours }), { quiet: true }),
+        get('/api/camera', { quiet: true }).catch(() => null)]);
+      this.veh.list = list || [];
+      this.veh.cam = cam;
+    } catch { /* ignore */ }
+    this.renderVehicles();
+  },
+
+  async vehAction(promise) {
+    try { const list = await promise; if (Array.isArray(list)) this.veh.list = list; } catch { /* toast */ }
+    this.veh.editing = false;
+    this.renderVehicles();
+  },
+
+  renderVehicles() {
+    const el = $('.veh-panel', this.root);
+    const V = this.veh;
+    const all = V.list;
+    const q = (this.q || '').toLowerCase();
+    const shown = all.filter((v) => {
+      if (v.hidden && !V.showHidden) return false;
+      if (V.filter === 'mine' && !v.mine) return false;
+      if (V.filter === 'here' && v.now !== 'here') return false;
+      if (V.filter === 'regular' && !['resident', 'regular'].includes(v.role)) return false;
+      if (V.filter === 'passing' && v.role !== 'passing') return false;
+      if (V.filter === 'camera' && !(v.camera && v.camera.hits)) return false;
+      if (q && !`${v.name || ''} ${v.make_hint} ${v.model} ${v.vehicle_id} ${v.tires.map((t) => t.id).join(' ')} ${v.notes || ''}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    const nHidden = all.filter((v) => v.hidden).length;
+    const nMine = all.filter((v) => v.mine).length;
+    if (V.helpOpen === null) V.helpOpen = nMine === 0;
+    $('.dev-count', this.root).textContent = `${shown.length} of ${all.length} vehicles`;
+    const F = [['all', 'ALL'], ['mine', '★ MINE'], ['here', 'HERE NOW'], ['regular', 'REGULARS'], ['passing', 'PASSING'],
+      ...(V.cam?.configured ? [['camera', '📷 ON CAMERA']] : [])];
+    const cam = V.cam;
+    const camLine = !cam?.configured ? '' : cam.ok === false
+      ? `<span class="warn-text" title="${esc(cam.error || '')}">📷 Frigate unreachable</span>`
+      : cam.last_sync ? `<span class="dim" title="${fmtInt(cam.events)} car detections copied from Frigate">📷 Frigate synced ${ago(new Date(cam.last_sync * 1000).toISOString())}</span>` : '<span class="dim">📷 connecting to Frigate…</span>';
+    const H = [[12, '12H'], [48, '48H'], [168, '7D']];
+    el.innerHTML = `
+      <div class="veh-bar">
+        <div class="seg seg-xs veh-filter">${F.map(([k, l]) => `<button data-f="${k}" class="${V.filter === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <span class="dim">TIMELINE</span>
+        <div class="seg seg-xs veh-hours">${H.map(([h, l]) => `<button data-h="${h}" class="${V.hours === h ? 'on' : ''}">${l}</button>`).join('')}</div>
+        ${nHidden ? `<label class="mini-check"><input type="checkbox" class="veh-showhidden" ${V.showHidden ? 'checked' : ''}> show ${nHidden} hidden</label>` : ''}
+        <span class="grow"></span>
+        ${camLine}
+        <button class="btn btn-xs veh-help-btn">${V.helpOpen ? 'HIDE HELP' : 'WHICH CAR IS MINE?'}</button>
+      </div>
+      ${V.helpOpen ? `<div class="veh-intro">
+        <p>Every car sold in the US since 2007 has a tire-pressure (TPMS) sensor in each wheel that broadcasts its own ID on 315 MHz (some on 433). Sensors of one car have near-consecutive IDs and are heard at the same moments, so AETHER groups them into a car. The bar under each car shows when it was <span class="lg lg-here">here</span>, <span class="lg lg-warm">here with warm tires</span> (just driven), <span class="lg lg-away">not heard while AETHER was listening</span>, and blank where AETHER was not listening on that band.</p>
+        <p><b>To find your own car:</b> look at the cars that are <i>here now</i>, then drive yours away for at least 30 minutes while Roam or the Device Sniffer runs on 315 MHz. When you're back, the car whose bar has a gap at exactly that time, ending in a warm-tire mark, is yours. Click ☆ to mark it as yours and ✎ to name it. A car on the far side of yours often has one tire hidden behind its body, so seeing 3 of 4 tires is normal; if a tire landed in the wrong car, move it with its ⇄ menu.</p>
+        <p class="dim">The full Roam playlist only listens on 315 MHz for 90 s every cycle (about every 18 min), so the bar has that resolution. Focusing on cars listens continuously, so a car leaving or arriving shows up within a minute or two.
+          ${state.status?.roam?.focus?.id === 'cars' ? '<b class="ok">Focused on cars now.</b>' : '<button class="btn btn-xs btn-amber veh-focus">◎ FOCUS ON CARS</button>'}</p>
+      </div>` : ''}
+      ${shown.length ? shown.map((v) => this.vehCardHtml(v, all)).join('') : `<div class="empty">${all.length ? 'No vehicles match this filter.' : 'No tire sensors heard yet. Run the Device Sniffer on 315 MHz (US cars) or 433 MHz, ideally near a road.'}</div>`}`;
+    this.bindVehicles(el);
+    V.tip.hidden = true;
+    this.drawTimelines();
+  },
+
+  vehCardHtml(v, all) {
+    const title = v.name || v.make_hint || v.model;
+    const roleChip = { resident: 'chip-ok', regular: '', passing: '', visitor: '', old: '' }[v.role] ?? '';
+    const ROLE = { resident: 'RESIDENT', regular: 'REGULAR', passing: 'PASSING', visitor: 'VISITOR', old: 'NOT RECENT' };
+    const nowChip = v.now === 'here' ? '<span class="chip chip-ok">HERE NOW</span>' : v.now === 'away' ? '<span class="chip">AWAY</span>' : '';
+    const GROUP = { id: 'grouped by sensor IDs', timing: 'grouped by IDs and matching timing', single: 'single sensor', you: 'grouped by you' };
+    const missing = v.tires_heard < 4 && v.role !== 'passing'
+      ? ` <span class="dim" title="The missing tire may be on the side facing away from the antenna (the car's body blocks it), have a different sensor model, or be a tire without a sensor. It may also have been grouped as a separate car: see the suggestion below, or move it with ⇄.">(why?)</span>` : '';
+    const others = all.filter((o) => o.vehicle_id !== v.vehicle_id && o.model === v.model);
+    const moveOpts = (t) => `<option value="">⇄</option>` + others.map((o) => `<option value="${esc(o.vehicle_id)}">to ${esc(o.name || o.make_hint)} (${esc(o.tires.map((x) => x.id).join(', ') || 'empty')})</option>`).join('') +
+      (v.tires.length > 1 ? `<option value="__new">to a car of its own</option>` : '');
+    return `
+      <div class="veh ${v.low_tire ? 'veh-low' : ''} ${v.mine ? 'veh-mine' : ''} ${v.hidden ? 'veh-hidden' : ''}" data-vid="${esc(v.vehicle_id)}">
+        <div class="veh-head">
+          <button class="icon-btn veh-star ${v.mine ? 'on' : ''}" title="${v.mine ? 'Marked as yours' : 'Mark as one of your cars'}">${v.mine ? '★' : '☆'}</button>
+          <span class="veh-icon">🚗</span>
+          <span class="veh-name"><b>${esc(title)}</b>${v.name ? ` <span class="dim">${esc(v.make_hint)}</span>` : ''}</span>
+          <button class="icon-btn veh-rename" title="Name this car">✎</button>
+          <span class="dim mono small">${esc(v.band ? v.band + ' MHz' : '')}</span>
+          <span class="grow"></span>
           ${v.low_tire ? '<span class="chip chip-amber">LOW TIRE</span>' : ''}
-          <span class="dim" title="${esc(fmtDateTime(v.first_seen))}">last ${ago(v.last_seen)}</span></div>
-        <div class="veh-verdict dim">${esc(v.verdict)} · ${v.tires_heard} of 4 tires heard · ${v.sightings} visit${v.sightings === 1 ? "" : "s"}</div>
+          ${v.heavy ? '<span class="chip" title="Over 50 psi. Heavy-duty pickups, vans and RVs run 60–80 psi, so this is normal for them; no car tire holds that much.">HEAVY DUTY</span>' : ''}
+          ${nowChip}<span class="chip ${roleChip}">${ROLE[v.role] || ''}</span>
+          <span class="dim" title="First heard ${esc(fmtDateTime(v.first_seen))}">last ${ago(v.last_seen)}</span>
+          <select class="veh-menu" title="More">
+            <option value="">⋯</option>
+            <option value="hide">${v.hidden ? 'Unhide' : 'Hide this car'}</option>
+            <option value="calibrate">Match pressures to the car's dashboard…</option>
+            ${v.psi_scale ? '<option value="uncalibrate">Undo pressure calibration</option>' : ''}
+            ${v.pinned ? '<option value="reset">Forget name and grouping</option>' : ''}
+          </select>
+        </div>
+        <div class="veh-verdict dim">${esc(v.verdict)} · ${v.tires_heard} of 4 tires heard${missing} · ${GROUP[v.grouped_by] || ''}</div>
+        ${this.vehTimelineHtml(v)}
+        ${this.vehChangesHtml(v)}
         <div class="tires">${v.tires.map((t) => `
-          <a class="tire ${t.low ? 'low' : ''}" href="#devices/${encodeURIComponent(t.key)}" title="Sensor ${esc(t.id)} · heard ${t.count}×">
-            <span class="psi">${t.psi == null ? '—' : t.psi.toFixed(1)}</span><span class="u">psi</span>
-            <span class="dim">${t.temperature_C == null ? '' : Math.round(t.temperature_C * 9 / 5 + 32) + '°F'}</span>
-            <span class="mono dim tid">${esc(t.id)}</span></a>`).join('')}</div>
-      </div>`).join('') : '<div class="empty">No tire sensors heard yet. Run the Device Sniffer on 315 MHz (US cars) or 433 MHz, ideally near a road.</div>');
+          <div class="tire ${t.low ? 'low' : ''} ${t.heavy ? 'heavy' : ''}" title="Sensor ${esc(t.id)} · heard ${t.count}× in all · ${t.heard_in_range} in this timeline${t.bad_reads ? ` · ${t.bad_reads} garbled ${t.bad_reads === 1 ? 'decode' : 'decodes'} ignored (${esc(t.bad_why)})` : ''}">
+            <a class="tire-main" href="#devices/${encodeURIComponent(t.key)}">
+              <span class="psi">${t.psi == null ? '—' : t.psi.toFixed(1)}</span><span class="u">psi</span>
+              <span class="dim">${t.temperature_C == null ? '' : Math.round(t.temperature_C * 9 / 5 + 32) + '°F'}</span>
+              <span class="mono dim tid">${esc(t.id)} · ${ago(t.last_seen)}</span></a>
+            ${others.length || v.tires.length > 1 ? `<select class="tire-move" data-key="${esc(t.key)}" title="Move this tire to another car">${moveOpts(t)}</select>` : ''}
+          </div>`).join('')}</div>
+        ${this.vehCameraHtml(v)}
+        ${v.psi_doubt ? `<div class="veh-cand"><span>Every tire reads about the same low pressure. That is far likelier a decoder scale that doesn't fit this sensor than ${v.tires_heard} low tires. If this is your car, enter what its dashboard shows.</span>
+          <button class="btn btn-xs veh-calibrate">MATCH DASHBOARD</button></div>` : ''}
+        ${v.psi_scale ? `<div class="veh-notes dim">Pressures scaled ×${v.psi_scale.toFixed(2)} to match your dashboard reading.</div>` : ''}
+        ${(v.candidates || []).map((c) => `<div class="veh-cand"><span>Possibly another of its tires: <span class="mono">${esc(c.id)}</span>, heard at the same times ${Math.round(c.together * 100)}% of the time</span>
+          <button class="btn btn-xs veh-add" data-key="${esc(c.key)}">ADD TO THIS CAR</button></div>`).join('')}
+        ${v.notes ? `<div class="veh-notes dim">${esc(v.notes)}</div>` : ''}
+      </div>`;
+  },
+
+  // The presence bar is a canvas: ~200 cells per car as DOM elements made tens of thousands of nodes.
+  vehTimelineHtml(v) {
+    const { since, until } = v.range;
+    const span = until - since;
+    const pct = (t) => ((t - since) / span * 100).toFixed(3);
+    // axis: a tick every 3 h (12 h for a week), labelled with the local time
+    const step = (span > 3 * 86400 ? 12 : span > 86400 ? 6 : 3) * 3600;
+    const d0 = new Date(since * 1000); d0.setMinutes(0, 0, 0);
+    let t = d0.getTime() / 1000;
+    while (t < since || new Date(t * 1000).getHours() % (step / 3600)) t += 3600;
+    const ticks = [];
+    for (; t < until; t += step) {
+      const d = new Date(t * 1000);
+      const lbl = d.getHours() === 0 ? d.toLocaleDateString([], { weekday: 'short' }) : String(d.getHours()).padStart(2, '0') + 'h';
+      ticks.push(`<span style="left:${pct(t)}%">${lbl}</span>`);
+    }
+    return `<div class="veh-tl"><canvas></canvas></div><div class="veh-axis">${ticks.join('')}<span class="now" style="left:100%">now</span></div>`;
+  },
+
+  // cell class: before the car was first heard, "not heard" is no news, so it is drawn faintly
+  tlClass(v, c, i) {
+    if (v._first === undefined) v._first = v.timeline.findIndex((x) => x.state === 'here');
+    return c.state === 'here' ? (c.warm || c.moving ? 'warm' : 'here') : c.state === 'away' && (v._first < 0 || i < v._first) ? 'pre' : c.state;
+  },
+
+  drawTimelines() {
+    const css = getComputedStyle(document.documentElement);
+    const COL = {
+      here: css.getPropertyValue('--green-d').trim() || '#1f9e66', warm: css.getPropertyValue('--amber').trim() || '#ffb020',
+      away: 'rgba(255,77,94,.45)', pre: 'rgba(255,77,94,.12)', unknown: 'rgba(255,255,255,.12)',
+    };
+    const dpr = window.devicePixelRatio || 1;
+    const byId = new Map(this.veh.list.map((v) => [v.vehicle_id, v]));
+    this.root.querySelectorAll('.veh-panel .veh').forEach((card) => {
+      const v = byId.get(card.dataset.vid);
+      const cv = card.querySelector('.veh-tl canvas');
+      if (!v || !cv) return;
+      const w = cv.clientWidth, h = cv.clientHeight;
+      if (!w || !h) return;
+      cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+      const g = cv.getContext('2d');
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, w, h);
+      const { since, until } = v.range;
+      const k = w / (until - since);
+      const minW = Math.max(2, w * 0.0015);
+      v.timeline.forEach((c, i) => {
+        g.fillStyle = COL[this.tlClass(v, c, i)] || COL.unknown;
+        g.fillRect((c.s - since) * k, 0, Math.max(minW, (c.e - c.s) * k), h);
+      });
+    });
+  },
+
+  tlHover(e) {
+    const tip = this.veh.tip;
+    const cv = e.target.closest?.('.veh-tl canvas');
+    const v = cv && this.veh.list.find((x) => x.vehicle_id === cv.closest('.veh').dataset.vid);
+    if (!v) { tip.hidden = true; return; }
+    const r = cv.getBoundingClientRect();
+    const { since, until } = v.range;
+    const t = since + (e.clientX - r.left) / r.width * (until - since);
+    const slack = 3 / r.width * (until - since); // 3 px either side, so thin cells are easy to hit
+    let best = -1, bestD = Infinity;
+    v.timeline.forEach((c, i) => {
+      const d = t < c.s ? c.s - t : t > c.e ? t - c.e : 0;
+      if (d <= slack && d < bestD) { best = i; bestD = d; }
+    });
+    if (best < 0) { tip.hidden = true; return; }
+    const c = v.timeline[best];
+    const what = c.state === 'here' ? `here (${c.n} transmission${c.n === 1 ? '' : 's'})${c.warm ? ', tires warmer than the other parked cars: just driven' : ''}${c.moving ? ', sensor reports moving' : ''}`
+      : c.state === 'away' ? 'not heard while listening' : 'listening too briefly to tell';
+    tip.textContent = `${clock(c.s)}–${clock(c.e)}: ${what}`;
+    tip.hidden = false;
+    tip.style.left = Math.min(e.clientX + 12, window.innerWidth - tip.offsetWidth - 8) + 'px';
+    tip.style.top = (e.clientY + 16) + 'px';
+  },
+
+  // Frigate photos of the car that was on camera when this car's sensors arrived, left or drove by
+  vehCameraHtml(v) {
+    const cm = v.camera;
+    if (!cm) return '';
+    const odds = (p) => (p >= 0.2 ? 'easily by chance' : `by chance: 1 in ${fmtInt(Math.round(1 / Math.max(p, 1e-9)))}`);
+    const PASSES = (n) => `${n} ${n === 1 ? 'pass' : 'passes'}`;
+    if (!cm.hits && !cm.photo) {
+      return `<div class="veh-cam veh-cam-none dim">📷 ${cm.passes
+        ? `No car on camera at any of its ${PASSES(cm.passes)} (arriving, leaving or driving by while AETHER listened). It may not pass a camera.`
+        : 'No camera match yet: AETHER hasn\'t heard it arrive, leave or drive by while listening on its band.'}</div>`;
+    }
+    const LEVEL = { confirmed: ['chip-ok', '✓ CONFIRMED'], strong: ['chip-ok', 'STRONG MATCH'], likely: ['', 'LIKELY MATCH'], possible: ['', 'POSSIBLE MATCH'], none: ['', 'NO MATCH'] };
+    const [lcls, ltxt] = LEVEL[cm.level] || LEVEL.none;
+    const pickId = this.veh.pick[v.vehicle_id];
+    const main = cm.photo || cm.candidates.find((c) => c.id === pickId) || cm.best;
+    const base = (this.veh.cam?.url || '').replace(/\/$/, '');
+    const link = (id) => (base ? `${base}/explore?event_id=${encodeURIComponent(id)}` : `/api/camera/${encodeURIComponent(id)}.jpg`);
+    const when = (c) => `${c.camera} · ${clock(c.time)}${c.kind ? ` · ${c.kind}` : ''}`;
+    const others = cm.candidates.filter((c) => c.id !== main?.id);
+    const help = cm.photo
+      ? 'You confirmed this photo.'
+      : `Seen on camera at ${cm.hits} of its ${PASSES(cm.passes)} (${odds(cm.chance)}). Are the photos the same car?`;
+    return `<div class="veh-cam">
+      ${main ? `<a class="veh-cam-main" href="${esc(link(main.id))}" target="_blank" rel="noopener" title="Open in Frigate">
+        <img src="/api/camera/${encodeURIComponent(main.id)}.jpg" alt="" loading="lazy"><span class="veh-cam-cap">${esc(when(main))}</span></a>` : ''}
+      <div class="veh-cam-info">
+        <div><span class="chip ${lcls}">📷 ${ltxt}</span></div>
+        <div class="small">${esc(help)}</div>
+        ${main?.shared ? `<div class="small warn-text">${main.shared} other sensor ${main.shared === 1 ? 'group was' : 'groups were'} heard at that same moment, so this photo may show ${main.shared === 1 ? 'that' : 'one of those'} car${main.shared === 1 ? '' : 's'} instead (or they are all this car, decoded more than one way).</div>` : ''}
+        ${main ? `<div class="veh-cam-acts">
+          ${cm.photo ? '<button class="btn btn-xs veh-cam-undo">UNDO CONFIRM</button>'
+            : `<button class="btn btn-xs btn-primary veh-cam-yes" data-id="${esc(main.id)}">✓ THIS IS IT</button>`}
+          <button class="btn btn-xs veh-cam-no" data-id="${esc(main.id)}" title="Never suggest this photo for this car again">✗ NOT THIS CAR</button>
+        </div>` : ''}
+        ${others.length ? `<div class="veh-cam-strip">${others.map((c) => `<button class="veh-cam-thumb" data-id="${esc(c.id)}" title="${esc(when(c))}${c.shared ? ` · also matches ${c.shared} other sensor group(s)` : ''} · click to compare">
+          <img src="/api/camera/${encodeURIComponent(c.id)}.jpg" alt="" loading="lazy"></button>`).join('')}</div>` : ''}
+        ${cm.rejected ? `<div class="small dim">${cm.rejected} photo${cm.rejected === 1 ? '' : 's'} rejected by you</div>` : ''}
+      </div>
+    </div>`;
+  },
+
+  vehChangesHtml(v) {
+    const ch = (v.changes || []).slice(-6).reverse();
+    if (!ch.length) return '';
+    return `<div class="veh-changes">${ch.map((c) => {
+      const when = `${clock(c.after)}–${clock(c.before)}`;
+      const maybe = c.sure === false ? ' <span class="dim">(maybe: missed only one short listen)</span>' : '';
+      return c.type === 'left'
+        ? `<span class="vc vc-left">↗ left ${esc(when)}${maybe}</span>`
+        : `<span class="vc vc-arr">↙ arrived ${esc(when)}${c.warm ? ' <b class="warm-tag">warm tires</b>' : ''}</span>`;
+    }).join('')}</div>`;
+  },
+
+  bindVehicles(el) {
+    const V = this.veh;
+    const vid = (node) => node.closest('.veh')?.dataset.vid;
+    const patchVeh = (id, body) => this.vehAction(patch('/api/vehicles/' + encodeURIComponent(id) + qs({ hours: V.hours }), body));
+    el.querySelectorAll('.veh-filter button').forEach((b) => b.addEventListener('click', () => { V.filter = b.dataset.f; this.renderVehicles(); }));
+    el.querySelectorAll('.veh-hours button').forEach((b) => b.addEventListener('click', () => { V.hours = +b.dataset.h; this.loadVehicles(); }));
+    el.querySelector('.veh-showhidden')?.addEventListener('change', (e) => { V.showHidden = e.target.checked; this.renderVehicles(); });
+    el.querySelector('.veh-help-btn').addEventListener('click', () => { V.helpOpen = !V.helpOpen; this.renderVehicles(); });
+    el.querySelector('.veh-focus')?.addEventListener('click', async () => {
+      try { await roamFocus('cars'); toast('Focused on cars until further notice. End it from the strip at the top.', 'info', 6000); } catch { /* api toasts */ }
+      this.renderVehicles();
+    });
+    el.querySelectorAll('.veh-star').forEach((b) => b.addEventListener('click', () => {
+      const v = V.list.find((x) => x.vehicle_id === vid(b));
+      if (v) patchVeh(v.vehicle_id, { mine: !v.mine });
+    }));
+    el.querySelectorAll('.veh-rename').forEach((b) => b.addEventListener('click', () => {
+      const v = V.list.find((x) => x.vehicle_id === vid(b));
+      const box = b.closest('.veh-head').querySelector('.veh-name');
+      V.editing = true;
+      box.innerHTML = `<input class="veh-name-in" maxlength="60" placeholder="e.g. My Corolla" value="${esc(v.name || '')}">`;
+      const inp = box.querySelector('input');
+      inp.focus(); inp.select();
+      let done = false;
+      const finish = (save) => {
+        if (done) return; done = true;
+        if (save && inp.value.trim() !== (v.name || '')) patchVeh(v.vehicle_id, { name: inp.value.trim() || null });
+        else { V.editing = false; this.renderVehicles(); }
+      };
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') { e.stopPropagation(); finish(false); } });
+      inp.addEventListener('blur', () => finish(true));
+    }));
+    const calibrate = (v) => {
+      const ans = window.prompt(`What does the car's own display show for its tires right now (psi, the average if they differ)?\nAETHER will scale this car's ${v.tires_heard} sensor${v.tires_heard === 1 ? '' : 's'} to match.`, '');
+      const n = parseFloat(ans);
+      if (ans === null) { this.renderVehicles(); return; }
+      if (!(n > 5 && n < 150)) { toast('Enter a pressure in psi, like 35', 'warn'); this.renderVehicles(); return; }
+      patchVeh(v.vehicle_id, { dash_psi: n });
+    };
+    el.querySelectorAll('.veh-calibrate').forEach((b) => b.addEventListener('click', () => calibrate(V.list.find((x) => x.vehicle_id === vid(b)))));
+    el.querySelectorAll('.veh-menu').forEach((s) => s.addEventListener('change', () => {
+      const v = V.list.find((x) => x.vehicle_id === vid(s));
+      if (s.value === 'hide') patchVeh(v.vehicle_id, { hidden: !v.hidden });
+      else if (s.value === 'calibrate') calibrate(v);
+      else if (s.value === 'uncalibrate') patchVeh(v.vehicle_id, { dash_psi: null });
+      else if (s.value === 'reset') this.vehAction(del('/api/vehicles/' + encodeURIComponent(v.vehicle_id) + qs({ hours: V.hours })));
+    }));
+    el.querySelectorAll('.tire-move').forEach((s) => {
+      s.addEventListener('click', (e) => e.stopPropagation());
+      s.addEventListener('change', () => {
+        if (!s.value) return;
+        this.vehAction(post('/api/vehicles/move' + qs({ hours: V.hours }), { sensor: s.dataset.key, to: s.value === '__new' ? null : s.value }));
+      });
+    });
+    el.querySelectorAll('.veh-cam-thumb').forEach((b) => b.addEventListener('click', () => {
+      V.pick[vid(b)] = b.dataset.id;
+      this.renderVehicles();
+    }));
+    el.querySelectorAll('.veh-cam-yes').forEach((b) => b.addEventListener('click', () => patchVeh(vid(b), { photo: b.dataset.id })));
+    el.querySelectorAll('.veh-cam-no').forEach((b) => b.addEventListener('click', () => {
+      delete V.pick[vid(b)];
+      patchVeh(vid(b), { photo_reject: b.dataset.id });
+    }));
+    el.querySelectorAll('.veh-cam-undo').forEach((b) => b.addEventListener('click', () => patchVeh(vid(b), { photo: null })));
+    el.querySelectorAll('.veh-add').forEach((b) => b.addEventListener('click', () => {
+      this.vehAction(post('/api/vehicles/move' + qs({ hours: V.hours }), { sensor: b.dataset.key, to: vid(b) }));
+    }));
   },
 
   updateAges() {

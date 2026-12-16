@@ -255,12 +255,13 @@ export class Navigator {
     const c = this.canvas;
     let down = null;
     const rect = () => c.getBoundingClientRect();
-    c.addEventListener('mousedown', (e) => {
+    c.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       down = { x: e.clientX, lo: this.lo, hi: this.hi, moved: false };
+      if (e.pointerType === 'touch') c.setPointerCapture?.(e.pointerId);
       e.preventDefault();
     });
-    window.addEventListener('mousemove', (e) => {
+    window.addEventListener('pointermove', (e) => {
       if (!down) return;
       const dx = e.clientX - down.x;
       if (Math.abs(dx) > 4) down.moved = true;
@@ -271,7 +272,7 @@ export class Navigator {
         c.classList.add('panning');
       }
     });
-    window.addEventListener('mouseup', (e) => {
+    window.addEventListener('pointerup', (e) => {
       if (!down) return;
       const d = down; down = null;
       c.classList.remove('panning');
@@ -280,14 +281,20 @@ export class Navigator {
       if (e.clientX < r.left || e.clientX > r.right) return;
       this.opts.onTune(Math.round(this.xToF(e.clientX - r.left, r.width)));
     });
+    window.addEventListener('pointercancel', () => {
+      if (!down) return;
+      const d = down; down = null;
+      c.classList.remove('panning');
+      if (d.moved) this.fetchOverview();
+    });
     c.addEventListener('wheel', (e) => {
       e.preventDefault();
       const r = rect();
       const f = this.xToF(e.clientX - r.left, r.width);
       this.zoom(e.deltaY < 0 ? 0.8 : 1.25, f);
     }, { passive: false });
-    c.addEventListener('mousemove', (e) => this._hover(e));
-    c.addEventListener('mouseleave', () => this.tip.classList.add('hidden'));
+    c.addEventListener('pointermove', (e) => this._hover(e));
+    c.addEventListener('pointerleave', () => this.tip.classList.add('hidden'));
   }
 
   _hover(e) {

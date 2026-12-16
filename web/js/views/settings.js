@@ -26,6 +26,10 @@ export async function openSettings() {
   let s = state.settings;
   try { s = await get('/api/settings'); } catch { /* toast shown */ }
   s = s || { lat: null, lon: null, station_name: '', ppm: 0 };
+  let cam = {};
+  try { cam = await get('/api/camera', { quiet: true }) || {}; } catch { /* older server */ }
+  const camState = !cam.configured ? 'not set up'
+    : cam.ok ? `linked · ${cam.events} car detections copied` : cam.ok === false ? `error: ${cam.error}` : 'connecting…';
   const { el, close } = openModal('STATION SETTINGS', `
     <form class="form-grid settings-form">
       <label>STATION NAME<input name="station_name" value="${esc(s.station_name ?? '')}" placeholder="e.g. NIGHTOWL"></label>
@@ -38,6 +42,12 @@ export async function openSettings() {
         LOOK UP FLIGHTS ONLINE</label>
       <div class="form-note">Sends heard callsigns and aircraft hex codes (never your location) to adsbdb.com
         to fetch the scheduled route, aircraft type, registration and photo. Results are cached locally.</div>
+      <div class="form-sep">FRIGATE (CAMERA PHOTOS FOR VEHICLES)</div>
+      <label>FRIGATE URL<input name="cam_url" value="${esc(cam.url || '')}" placeholder="https://frigate.local:8971"></label>
+      <label>USER<input name="cam_user" value="${esc(cam.user || '')}" placeholder="a viewer login" autocomplete="off"></label>
+      <label>PASSWORD<input name="cam_password" type="password" value="" placeholder="${cam.configured ? 'unchanged' : ''}" autocomplete="new-password"></label>
+      <div class="form-note">AETHER reads Frigate's car detections and matches them to tire-sensor timing, to show a
+        photo of each car. Status: <b>${esc(camState)}</b>. Clear the URL to turn it off.</div>
       <div class="form-actions">
         <button type="button" class="btn geo">⌖ USE BROWSER LOCATION</button>
         <span class="grow"></span>
@@ -65,7 +75,11 @@ export async function openSettings() {
       ppm: Number(form.ppm.value || 0) | 0,
       online_lookup: form.online_lookup.checked,
     };
+    const camBody = { url: form.cam_url.value.trim() || null, user: form.cam_user.value.trim() };
+    if (form.cam_password.value) camBody.password = form.cam_password.value;
+    const camChanged = camBody.url !== (cam.url || null) || camBody.user !== (cam.user || '') || camBody.password;
     try {
+      if (camChanged) await put('/api/camera', camBody);
       state.settings = await put('/api/settings', body);
       emit('settings', state.settings);
       toast('Settings saved');
