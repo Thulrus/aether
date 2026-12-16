@@ -87,9 +87,12 @@ class Rtl433Runner:
         self.m.set_running()
 
 
-def rtl433_args(freqs_mhz, rate, gain, ppm, hop_s=None):
+def rtl433_args(freqs_mhz, rate, gain, ppm, hop_s=None, device=None):
+    """`device`: None for the local USB dongle, or (host, port) of an rtl_tcp server."""
     args = [tool("rtl_433"), "-F", "json", "-M", "level", "-M", "protocol", "-M", "time:iso",
             "-s", str(int(rate))]
+    if device:
+        args += ["-d", f"rtl_tcp:{device[0]}:{device[1]}"]
     for f in freqs_mhz:
         args += ["-f", f"{float(f):.4f}M"]
     if len(freqs_mhz) > 1 and hop_s:
@@ -113,7 +116,8 @@ class IsmMission(Mission):
         rate = self.params.get("rate") or default_rate(max(freqs))
         self.params["rate"] = rate
         self.runner = Rtl433Runner(self, freqs[0])
-        p = self.spawn(rtl433_args(freqs, rate, self.params["gain"], self.ppm, self.params["hop_s"]))
+        p = self.spawn(rtl433_args(freqs, rate, self.params["gain"], self.ppm, self.params["hop_s"],
+                                   device=self.rtl_device()))
         # when we were listening, per band: lets the vehicle timeline tell "not heard" from "not listening"
         self.listen_ids = self.ctx.store.listen_open(freqs)
         self.thread(self._read, p)
@@ -227,8 +231,8 @@ class InvestigateMission(Mission):
             self.ctx.status_changed()
             self.log(f"probing {f_mhz:.3f} MHz ({t['band'] or 'unknown band'}) for {self.params['dwell_s']} s")
             runner = Rtl433Runner(self, f_mhz)
-            p = self.spawn(rtl433_args([f_mhz], default_rate(f_mhz), self.params["gain"], self.ppm),
-                           watch=False)
+            p = self.spawn(rtl433_args([f_mhz], default_rate(f_mhz), self.params["gain"], self.ppm,
+                                       device=self.rtl_device()), watch=False)
             end = time.time() + float(self.params["dwell_s"])
             listen_ids = self.ctx.store.listen_open([f_mhz])
             reader = self.thread(lambda: [runner.handle_line(r) for r in iter(p.stdout.readline, b"")])

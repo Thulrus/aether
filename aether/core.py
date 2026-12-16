@@ -1,9 +1,6 @@
 """Application context: mission manager, roam (autonomous) scheduler, status."""
 
-import glob
 import json
-import shutil
-import subprocess
 import threading
 import time
 
@@ -13,34 +10,19 @@ from .flightinfo import FlightInfo
 from .homeassistant import HomeAssistant
 from .missions import MISSIONS
 from .missions.base import reap_orphans
+from .radio import Radio, RadioError
 from .spurs import SpurMask
 from .store import Store
 from .utility import Utility
 from .util import now_iso
 
-RTL_USB_IDS = {("0bda", "2838"), ("0bda", "2832")}
-
-
-def _radio_usb_id() -> str | None:
-    for d in glob.glob("/sys/bus/usb/devices/*"):
-        try:
-            with open(f"{d}/idVendor") as v, open(f"{d}/idProduct") as p:
-                vp = (v.read().strip(), p.read().strip())
-        except OSError:
-            continue
-        if vp in RTL_USB_IDS:
-            return ":".join(vp)
-    return None
-
-
-def radio_present() -> bool:
-    return _radio_usb_id() is not None
-
-
 # A dongle can wedge so every tool that opens it fails on its first register write (libusb -9), and it
 # stays that way until it is re-plugged (seen 2026-12-16 after back-to-back restarts). rtlamr shows it
 # as a read timeout from rtl_tcp. A USB reset clears it.
 WEDGE_SIGNS = ("rtlsdr_demod_write_reg failed with -9", "i/o timeout")
+
+# Roam waits this long before retrying a step after repeated failures (radio host away, dongle unplugged).
+BACKOFF_S = (10, 20, 40, 80, 160, 300)
 
 
 def mission_wedged(m) -> bool:
@@ -101,7 +83,7 @@ class App:
         self.roam = Roam(self)
         self._dirty = threading.Event()
         self._counts = (0.0, None)
-        self._last_usb_reset = 0.0
+        self.radio = Radio(self.store, self.log)
         reap_orphans(lambda m: self.log(m, "warn"))
 
     def resume(self):
@@ -140,7 +122,7 @@ class App:
         if m is not None and hasattr(m, "recording_info"):
             rec = m.recording_info()
         return {
-            "radio": {"present": radio_present(), "name": "RTL2832U / R820T (NESDR SMArTee)"},
+            "radio": self.radio.status(),
             "mission": m.info() if m else None,
             "roam": self.roam.brief(),
             "recording": rec,
@@ -160,7 +142,13 @@ class App:
             m = MISSIONS[mtype](self, params or {})
             self.mission = m
             self.log(f"mission start: {mtype} {m.params}")
-            m.start()
+            try:
+                self.radio.check()
+            except RadioError as e:
+                m.radio_down = True
+                m.fail(f"{e}. The mission will not start until the radio host answers.")
+            else:
+                m.start()
         self.status_changed()
         return m
 
@@ -181,15 +169,10 @@ class App:
                 self._usb_reset()
 
     def _usb_reset(self):
-        """Re-plug the dongle in software; at most once a minute, so a real fault can't loop on it."""
-        vid = _radio_usb_id()
-        if not vid or not shutil.which("usbreset") or time.time() - self._last_usb_reset < 60:
-            return
-        self._last_usb_reset = time.time()
-        self.log("the radio stopped responding (libusb -9), so resetting its USB connection", "warn")
-        r = subprocess.run(["usbreset", vid], capture_output=True, text=True, timeout=10)
-        self.log(f"usbreset: {(r.stdout + r.stderr).strip() or r.returncode}")
-        time.sleep(1.5)  # let it re-enumerate
+        """Re-plug the dongle in software (locally, or via the radio agent); at most once a minute."""
+        msg = self.radio.usb_reset()
+        if msg:
+            self.log(f"the radio stopped responding (libusb -9), so its USB connection was reset. {msg}", "warn")
 
     def shutdown(self):
         self.shutting_down = True
@@ -214,6 +197,8 @@ class Roam:
         self._stop = threading.Event()
         self._thread = None
         self._step_sig: tuple = (None, None)
+        self.failures = 0  # consecutive steps that ended in an error
+        self.radio_down = False  # the last failure was the radio host not answering
         # {"id", "until": epoch or None, "started_at"}; kept in settings so a restart resumes it
         self.focus: dict | None = None
         saved = app.store.get_json("roam_focus")
@@ -363,6 +348,17 @@ class Roam:
                 self.step_ends_at = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(end))
                 self.step_ends_at = self.step_ends_at[:-2] + ":" + self.step_ends_at[-2:]
                 m = self._reuse(step)
+                if m is None and self.failures >= 2:
+                    wait = BACKOFF_S[min(self.failures - 2, len(BACKOFF_S) - 1)]
+                    self.app.log(f"ROAM: {self.failures} steps failed in a row, so waiting {wait} s before the next",
+                                 "warn")
+                    until = time.time() + wait
+                    while time.time() < until:  # the radio host coming back ends the wait early
+                        if self.radio_down and self.app.radio.health(max_age=0).get("ok"):
+                            self.app.log("ROAM: the radio host is back")
+                            break
+                        if self._stop.wait(min(5.0, max(0.0, until - time.time()))):
+                            return
                 if m is None:
                     self.app.log(f"ROAM: step {i + 1}/{len(steps)} {step['type']} for {step['duration_s']} s")
                     try:
@@ -384,6 +380,11 @@ class Roam:
                             break
                     if focused and self._focus_expired():
                         break
+                if m is not None and m.state in ("running", "done"):
+                    self.failures, self.radio_down = 0, False
+                elif m is None or m.state == "error":
+                    self.failures += 1
+                    self.radio_down = bool(getattr(m, "radio_down", False))
                 if not focused and i < len(self.results):
                     self.results[i] = {
                         "captures": m.captures if m else 0, "new_devices": m.new_devices if m else 0,

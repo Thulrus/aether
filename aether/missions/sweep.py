@@ -11,6 +11,7 @@ import numpy as np
 
 from ..dsp import Spectrum
 from ..rtlsdr import RtlSdr, RtlSdrError
+from ..rtltcp import RadioUnavailable, RemoteRtlSdr
 from ..util import band_label, now_iso
 from .base import Mission
 
@@ -26,6 +27,10 @@ PARTIAL_EVERY_S = 0.2
 class SweepMission(Mission):
     type = "sweep"
     defaults = {"start_mhz": 88, "stop_mhz": 1000, "bin_khz": 50, "gain": 40, "passes": 0}
+    # Remote radio only: after each retune, drop samples for settle_ms while the tuner relocks, then
+    # flush_kb more (rtl_tcp hands samples over in 256 KiB USB transfers that may straddle the retune).
+    REMOTE_SETTLE_MS = 60
+    REMOTE_FLUSH_KB = 256
 
     def start(self):
         p = self.params
@@ -81,10 +86,18 @@ class SweepMission(Mission):
         return [int(min(max(first + k * step, TUNER_MIN + RATE / 2), TUNER_MAX - RATE / 2)) for k in range(n)]
 
     def _run(self):
+        dev = self.rtl_device()
         try:
-            sdr = RtlSdr(rate=RATE, gain=self.params.get("gain"), ppm=self.ppm)
-        except RtlSdrError as e:
+            if dev:
+                sdr = RemoteRtlSdr(*dev, rate=RATE, gain=self.params.get("gain"), ppm=self.ppm,
+                                   flush_bytes=int(self.params.get("flush_kb") or self.REMOTE_FLUSH_KB) * 1024,
+                                   settle_s=float(self.params.get("settle_ms") or self.REMOTE_SETTLE_MS) / 1000)
+            else:
+                sdr = RtlSdr(rate=RATE, gain=self.params.get("gain"), ppm=self.ppm)
+        except (RtlSdrError, RadioUnavailable) as e:
             return self.fail(str(e))
+        # the rtl_tcp path has its own spurs (see App.spurs); the direct librtlsdr path has others
+        spurs = self.ctx.spurs if dev else self.ctx.spurs_direct
         try:
             self.set_running()
             self.log(f"surveying {self.start_hz / 1e6:g}–{self.stop_hz / 1e6:g} MHz, "
@@ -106,8 +119,8 @@ class SweepMission(Mission):
                     self.current_hz = c
                     sdr.tune(c)
                     db = spec(sdr.read_iq(SAMPLES_PER_HOP))
-                    self.ctx.spurs_direct.observe(c, db)
-                    db = self.ctx.spurs_direct.clean(db)
+                    spurs.observe(c, db)
+                    db = spurs.clean(db)
                     f = c + fft_f[keep]
                     idx = np.floor((f - self.start_hz) / self.bin_hz).astype(int)
                     ok = (idx >= 0) & (idx < self.nbins)
@@ -138,6 +151,8 @@ class SweepMission(Mission):
                         f"{self.pass_no} pass{'es' * (self.pass_no != 1)} ({lp['duration_s']:.0f} s each): "
                         f"{lp['hotspots_found']} active frequencies, {self.total_new} new hotspots "
                         f"({total} known in total)")
+        except RadioUnavailable as e:
+            self.fail(f"lost the radio host mid-survey: {e}")
         finally:
             sdr.close()
 

@@ -2,13 +2,13 @@
 
 import os
 import signal
-import socket
 import subprocess
 import threading
 import time
 from collections import deque
 
 from ..config import DATA_DIR
+from ..rtltcp import connect_rtl_tcp  # noqa: F401  (moved; kept importable from here)
 from ..util import now_iso
 
 # stderr lines from the rtl tools that are noise, not news
@@ -174,17 +174,30 @@ class Mission:
         self.log(msg, "error")
         self.ctx.status_changed()
 
+    def endpoint(self, local_port: int) -> tuple[str, int, bool]:
+        """(host, port, spawn_local) of the rtl_tcp to read: see aether/radio.py."""
+        return self.ctx.radio.endpoint(local_port)
+
+    def rtl_device(self):
+        """(host, port) of the radio host's rtl_tcp in remote mode; None for the local dongle."""
+        host, port, local = self.endpoint(0)
+        return None if local else (host, port)
+
+    @property
+    def remote(self) -> bool:
+        return self.ctx.radio.remote
+
     @property
     def ppm(self) -> int:
         return int(self.ctx.store.settings().get("ppm") or 0)
 
     def spawn(self, args, stdin=None, stdout=subprocess.PIPE, name=None, watch=True,
-              text=True) -> subprocess.Popen:
+              text=True, cwd=None) -> subprocess.Popen:
         name = name or os.path.basename(args[0])
         self.log(f"exec {' '.join(str(a) for a in args)}")
         p = subprocess.Popen(
             [str(a) for a in args], stdin=stdin, stdout=stdout, stderr=subprocess.PIPE,
-            start_new_session=True, text=False, bufsize=0)
+            start_new_session=True, text=False, bufsize=0, cwd=cwd)
         self.procs.append(p)
         _track_pid(p.pid, True)
         self.thread(self._pump_stderr, p, name)
@@ -270,21 +283,6 @@ class Mission:
                 return False
             time.sleep(0.1)
         return False
-
-
-def connect_rtl_tcp(port: int, timeout=5.0) -> socket.socket:
-    s = socket.create_connection(("127.0.0.1", port), timeout=timeout)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
-    header = b""
-    while len(header) < 12:
-        chunk = s.recv(12 - len(header))
-        if not chunk:
-            raise ConnectionError("rtl_tcp closed during handshake")
-        header += chunk
-    if header[:4] != b"RTL0":
-        raise ConnectionError(f"unexpected rtl_tcp header {header!r}")
-    s.settimeout(2.0)
-    return s
 
 
 def gain_args(gain, flag="-g"):

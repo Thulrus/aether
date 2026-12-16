@@ -66,6 +66,8 @@ class AdsbMission(Mission):
     defaults = {"gain": 49.6}
 
     def start(self):
+        if self.remote:
+            return self.fail("ADS-B is not yet available with a remote radio (rtl_adsb can't read rtl_tcp)")
         if not tool("rtl_adsb"):
             return self.fail("rtl_adsb not found (part of rtl-sdr)")
         self.aircraft: dict[str, dict] = {}

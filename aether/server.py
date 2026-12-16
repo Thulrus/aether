@@ -430,6 +430,34 @@ def put_settings(body: dict = Body(...)):
     return ctx().store.put_settings(body)
 
 
+@api.get("/api/radio")
+def get_radio():
+    return ctx().radio.settings()
+
+
+@api.put("/api/radio")
+def put_radio(body: dict = Body(...)):
+    """{mode: local|remote, host, port, agent_port}: where the dongle is. Takes effect at the next mission start."""
+    try:
+        return ctx().radio.put_settings(body)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@api.get("/api/radio/health")
+def get_radio_health():
+    return ctx().radio.refresh()
+
+
+@api.post("/api/radio/reset")
+def post_radio_reset():
+    """Re-plug the dongle in software (USB reset), locally or through the radio agent. At most once a minute."""
+    msg = ctx().radio.usb_reset()
+    if msg is None:
+        raise HTTPException(429, "a USB reset ran less than a minute ago, or there is nothing to reset")
+    return {"result": msg, "health": ctx().radio.refresh()}
+
+
 @api.get("/api/bookmarks")
 def get_bookmarks():
     return ctx().store.bookmarks()

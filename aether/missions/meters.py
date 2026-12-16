@@ -5,6 +5,7 @@ import subprocess
 
 from ..config import RTL_TCP_PORT_METERS, tool
 from ..knowledge import meter_summary, normalize_meter
+from ..rtltcp import RadioUnavailable, prime
 from .base import Mission, gain_args
 
 
@@ -15,15 +16,21 @@ class MetersMission(Mission):
     def start(self):
         if not tool("rtlamr"):
             return self.fail("rtlamr not found (go install github.com/bemasher/rtlamr@latest)")
-        port = RTL_TCP_PORT_METERS
-        self.spawn([tool("rtl_tcp"), "-a", "127.0.0.1", "-p", port, "-P", self.ppm,
-                    *gain_args(self.params["gain"])], stdout=subprocess.DEVNULL, name="rtl_tcp")
-        self.thread(self._run, port)
+        host, port, local = self.endpoint(RTL_TCP_PORT_METERS)
+        if local:
+            self.spawn([tool("rtl_tcp"), "-a", "127.0.0.1", "-p", port, "-P", self.ppm,
+                        *gain_args(self.params["gain"])], stdout=subprocess.DEVNULL, name="rtl_tcp")
+        self.thread(self._run, host, port, local)
 
-    def _run(self, port):
-        if not self.wait_for_port(port):
+    def _run(self, host, port, local):
+        if local and not self.wait_for_port(port):
             return self.fail("rtl_tcp did not start listening")
-        p = self.spawn([tool("rtlamr"), f"-server=127.0.0.1:{port}", f"-msgtype={self.params['msgtype']}",
+        if not local:  # rtlamr sets frequency and rate, but the gain mode and ppm stay as the last client left them
+            try:
+                prime(host, port, gain=self.params["gain"], ppm=self.ppm)
+            except RadioUnavailable as e:
+                return self.fail(str(e))
+        p = self.spawn([tool("rtlamr"), f"-server={host}:{port}", f"-msgtype={self.params['msgtype']}",
                         "-format=json", "-unique=true",
                         f"-centerfreq={int(self.params['centerfreq_hz'])}"], name="rtlamr")
         self.set_running()

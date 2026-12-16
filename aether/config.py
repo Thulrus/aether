@@ -6,8 +6,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
-DATA_DIR = ROOT / "data"
-CAPTURES_DIR = ROOT / "captures"
+# AETHER_DATA_DIR / AETHER_CAPTURES_DIR move them (e.g. onto a Docker volume); default: inside the repo
+DATA_DIR = Path(os.environ.get("AETHER_DATA_DIR") or ROOT / "data").expanduser()
+CAPTURES_DIR = Path(os.environ.get("AETHER_CAPTURES_DIR") or ROOT / "captures").expanduser()
 IQ_DIR = CAPTURES_DIR / "iq"
 DB_PATH = DATA_DIR / "aether.db"
 

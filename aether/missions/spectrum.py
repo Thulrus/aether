@@ -12,14 +12,12 @@ from ..config import IQ_DIR, RECORD_LIMIT_BYTES, RTL_TCP_PORT_SPECTRUM, tool
 from ..dsp import AUDIO_RATE, Demodulator, Spectrum, coerce_rate, u8_to_complex
 from ..util import band_label, now_iso
 from ..knowledge import identify_freq
-from .base import Mission, connect_rtl_tcp
+from ..rtltcp import CMD_FREQ, CMD_GAIN, CMD_GAIN_MODE, CMD_RATE, RtlTcpClient
+from .base import Mission
 
 FPS = 20
 TUNER_MIN, TUNER_MAX = 24_000_000, 1_766_000_000
 SCAN_USABLE = 0.8  # fraction of the span searched per view (edges roll off)
-
-# rtl_tcp command opcodes
-CMD_FREQ, CMD_RATE, CMD_GAIN_MODE, CMD_GAIN, CMD_PPM, CMD_AGC = 0x01, 0x02, 0x03, 0x04, 0x05, 0x08
 
 
 class SpectrumMission(Mission):
@@ -46,11 +44,12 @@ class SpectrumMission(Mission):
         self._scan_rt = {}  # runtime-only scan state (direction, cursor, timers)
         self._scan_buckets: set[int] = set()
         self._spur_seen_center = None
-        port = RTL_TCP_PORT_SPECTRUM
-        self.spawn([tool("rtl_tcp"), "-a", "127.0.0.1", "-p", port, "-f", self.params["center_hz"],
-                    "-s", self.params["rate"], "-P", self.ppm, "-b", "8", "-n", "500"],
-                   stdout=subprocess.DEVNULL, name="rtl_tcp")
-        self.thread(self._run, port)
+        host, port, local = self.endpoint(RTL_TCP_PORT_SPECTRUM)
+        if local:
+            self.spawn([tool("rtl_tcp"), "-a", "127.0.0.1", "-p", port, "-f", self.params["center_hz"],
+                        "-s", self.params["rate"], "-P", self.ppm, "-b", "8", "-n", "500"],
+                       stdout=subprocess.DEVNULL, name="rtl_tcp")
+        self.thread(self._run, host, port, local)
 
     def public_params(self):
         sc = dict(self.scan)
@@ -313,14 +312,20 @@ class SpectrumMission(Mission):
 
     # ------------------------------------------------------------ data path
 
-    def _run(self, port):
-        if not self.wait_for_port(port):
+    def _run(self, host, port, local):
+        if local and not self.wait_for_port(port):
             return self.fail("rtl_tcp did not start listening (is the SDR plugged in and free?)")
         try:
-            self.sock = connect_rtl_tcp(port)
+            client = RtlTcpClient(host, port).connect()
         except OSError as e:
             return self.fail(f"could not connect to rtl_tcp: {e}")
-        self._apply_gain(self.params["gain"])
+        self.sock = client.sock
+        if local:
+            self._apply_gain(self.params["gain"])
+        else:  # a shared rtl_tcp keeps the last client's settings; the CLI arguments above set them locally
+            p = self.params
+            client.setup(freq=p["center_hz"], rate=p["rate"], gain=p["gain"], ppm=self.ppm)
+            self.skip_chunks = 3
         self.set_running()
         spec = Spectrum()
         demod, demod_version = None, -1
@@ -385,7 +390,7 @@ class SpectrumMission(Mission):
                 last_status = now
                 self.ctx.status_changed()
         if not self.stopping.is_set():
-            self.fail("lost connection to rtl_tcp")
+            self.fail("lost connection to rtl_tcp" + ("" if local else f" on the radio host {host}"))
 
     def _write_rec(self, raw: bytes):
         f = self.rec_file

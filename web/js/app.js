@@ -81,6 +81,14 @@ function renderHeader() {
   if (!s) {
     radio.textContent = 'RADIO —';
     radio.className = 'chip';
+  } else if (s.radio?.mode === 'remote') {
+    const r = s.radio;
+    const ok = r.reachable && r.present && !r.error;
+    radio.textContent = ok ? 'RADIO ● REMOTE' : r.reachable === false ? 'RADIO ✕ UNREACHABLE'
+      : r.reachable == null ? 'RADIO … REMOTE' : 'RADIO ✕ ' + (r.present ? 'REMOTE' : 'NO DONGLE');
+    radio.className = 'chip ' + (ok ? 'chip-ok' : r.reachable == null ? '' : 'chip-bad');
+    radio.title = ok ? `SDR on the radio host ${r.host}` + (r.client ? ` · streaming to ${r.client}` : '')
+      : `Radio host ${r.host}: ${r.error || 'checking…'}`;
   } else if (s.radio?.present) {
     radio.textContent = 'RADIO ●';
     radio.className = 'chip chip-ok';
