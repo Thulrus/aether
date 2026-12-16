@@ -24,3 +24,8 @@ captures/
 # Local env / secrets
 .env
 *.local
+
+# Site-specific deploy details (host names, addresses): local only. The .example is committed.
+deploy/site.env
+deploy/SITE.md
+.claude/settings.local.json
