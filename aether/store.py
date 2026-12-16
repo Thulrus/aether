@@ -62,6 +62,7 @@ class Store:
         self.bus = bus
         self.lock = threading.RLock()
         self.camera = None  # set by core: Frigate photos for vehicles
+        self.utility = None  # set by core: meter usage tables, fed from record()
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
@@ -393,6 +394,11 @@ class Store:
                 event = {"id": cur.lastrowid, "ts": ts, "kind": kind, "device_key": device_key,
                          "model": model, "freq_hz": freq_hz, "rssi": rssi, "snr": snr,
                          "summary": summary, "data": data}
+            if kind == "meter" and self.utility is not None:
+                try:
+                    self.utility.ingest(epoch, data, rssi, commit=False)
+                except Exception as e:  # noqa: BLE001 - analysis tables must never cost us the raw event
+                    print(f"utility ingest failed: {e!r}", flush=True)
             device = None
             if device_key:
                 self.db.execute(

@@ -66,8 +66,15 @@ Pick one on the Overview or ROAM page. Like Roam, it resumes after a restart.
   timing is by chance; confirm or reject the photo.
 - **SWEEP**: survey heatmap, hotspot table with identities, Hotspot Probe.
 - **MAP** · **ROAM** (autopilot playlist, timeline, per-step results) · **LOG**.
+- **UTILITIES**: electric, gas and water meters over time. With a read-only [Home Assistant](https://www.home-assistant.io/)
+  link (furnace heat-call and outdoor-temperature entities), AETHER finds which meters are this house's: the gas meter
+  turns while the furnace burns, and the electric meter steps up when the blower starts. A tap test (run water or a big
+  load at a known time) settles the rest. Then: 5-minute power from IDM interval data, furnace cycles and size, water
+  draws (showers, flushes, laundry) and a leak check, day-by-day totals against outdoor temperature, and the
+  neighbourhood: where your daily use falls, by-hour profiles, outliers and leak flags. Run the **Utility meters** focus
+  (rtl_433 on 915 MHz) for a few hours to fill it in.
 
-Keyboard shortcuts: `1`–`7` switch views, `space` mutes audio, `←/→` nudge the tuning.
+Keyboard shortcuts: `1`–`8` switch views, `space` mutes audio, `←/→` nudge the tuning.
 
 ## VS Code tasks
 
@@ -113,4 +120,6 @@ External tools: rtl-sdr, rtl-433 (apt), rtlamr (`go install github.com/bemasher/
 
 AETHER only receives. It decodes signals that devices broadcast unencrypted. That's generally legal to receive
 in the US, but your neighbors' meters and sensors will show up too. Keep what you log and share to your own devices.
+The Utilities view compares the neighbourhood by meter serial number only and interprets usage in detail only for
+your own meters; meter usage can reveal when people are home, so don't publish or share other households' data.
 AETHER deliberately does not decode pagers (POCSAG/FLEX): they carry personal and medical information.

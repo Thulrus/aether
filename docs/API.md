@@ -53,6 +53,28 @@ Roam mode drives missions automatically; a manual mission start while roaming st
 - `GET /api/camera` → `{configured, ok, error, last_sync, events, url, user}` (never the password)
 - `PUT /api/camera` body `{url, user, password?}` → same: a Frigate viewer login; password left out keeps the stored one; `{url: null}` turns it off
 - `GET /api/camera/{event id}.jpg`: cropped snapshot of a Frigate detection, cached in `data/camera/` for good
+- `GET /api/utility` → `{meters: [Meter], mine: {electric|gas|water: {serial, confirmed}}, identify, tests: [TapTest], homeassistant, now}`.
+  `Meter` = `{serial, commodity, types, heard, first, last, unit, scale (units per count), rssi, rssi_max, flags (R900 leak/leaknow/backflow/nouse),
+  intervals (sends IDM 5-min data), match, mine}`. `identify` = `{available, reason?, start, end, cycles, by: {commodity: [Score]}, best: {commodity: Verdict}}`;
+  a `Score` is `{serial, score, metric: "t"|"r", n, basis, …}`: electric meters with interval data use the paired step at our blower's starts
+  (`t`, plus `blower_w`), gas and the rest correlate reading changes with the furnace call (`r`, plus `furnace_ft3h`, `furnace_btuh`),
+  water correlates with our gas meter's non-furnace burns. `Verdict` = `{serial, score, metric, second, confidence: high|possible|unclear}`;
+  an unconfirmed `high` verdict counts as ours until the user picks.
+- `PATCH /api/utility` body `{mine?: {commodity: serial|null}, units?: {serial: units-per-count|null}}` → same as GET
+- `GET /api/utility/home?days=1` → `{start, end, bucket (s), mine, meters: {commodity: {serial, confirmed, unit, scale, series: [{t, v, cov}],
+  today: {v, cov}, yesterday: {v, cov}, avg_day, avg_estimated, last_hour, last_heard, flags, events: [Event], leak_check?}},
+  heat: [[on, off]], outdoor: [[t, °F]], daily: [{day, start, electric, gas, water, furnace_h, cycles, outdoor_f, hdd}]}`.
+  `v` is in natural units (kWh, ft³, gal) per bucket, null where unknown; `cov` is the share of the bucket heard precisely.
+  `Event` = `{kind: electric|water|furnace, start, end, minutes, amount, unit, rate?, rate_unit?, guess}`.
+- `GET /api/utility/neighborhood?days=7` → `{by: {commodity: {stats: {n, median, p25, p75, unit, hour_kw_median?, base_kw_median?},
+  meters: [{serial, per_day, days, estimated, mine, z, pct, daily: {date: v}, hour_kw?, base_kw?, leak_check?}], outliers: [{serial, mine, why: [str]}]}},
+  heating: {ready, reason?, meters: [{serial, mine, ft3_per_hdd, base_ft3_day, days}]}}`
+- `GET /api/utility/meter/{serial}?days=1` → `{serial, commodity, unit, scale, bucket, series, types, heard, flags, intervals, slot_ratio}`
+- `POST /api/utility/test` body `{action: start|stop|clear, commodity?, note?}` → `{tests: [TapTest]}`;
+  `TapTest` = `{id, commodity, start, end, ranked: [{serial, used, expected, excess, cov}], pending, winner?}`
+- `GET /api/homeassistant` → `{configured, ok, error, last_sync, url, token_file, has_token, entities: {heat, fan, outdoor}, states: {entity: rows}}`
+- `PUT /api/homeassistant` body `{url, token? | token_file?, entities?}` → same. Read-only use; entities are discovered when left out;
+  history is copied into `ha_states` every 5 min (first sync: 10 days). `{url: null}` turns it off.
 - `POST /api/vehicles/move?hours=` body `{sensor: device key, to: vehicle id | null}` → `[Vehicle]` (null: a car of its own)
 - `DELETE /api/vehicles/{id}?hours=` → `[Vehicle]`: forget a pinned vehicle's name/flags/grouping
 - `GET /api/hotspots?limit=100` → `[Hotspot]` strongest/most active first

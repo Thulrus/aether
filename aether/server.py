@@ -252,6 +252,59 @@ def camera_image(eid: str):
     return Response(img, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800, immutable"})
 
 
+# ---------------------------------------------------------------- utility meters + Home Assistant
+
+@api.get("/api/utility")
+def utility_overview():
+    """Every meter heard, with its match to this house; our meters; tap tests; Home Assistant link."""
+    return ctx().utility.overview()
+
+
+@api.patch("/api/utility")
+def utility_patch(body: dict = Body(...)):
+    """{mine?: {electric|gas|water: serial|null}, units?: {serial: units-per-count|null}}"""
+    return ctx().utility.patch(body)
+
+
+@api.get("/api/utility/home")
+def utility_home(days: float = 1):
+    """Our meters over the last `days`: usage series, totals, events, furnace calls, outdoor temperature."""
+    return ctx().utility.home(max(0.25, min(days, 31)))
+
+
+@api.get("/api/utility/neighborhood")
+def utility_neighborhood(days: float = 7):
+    """Per-meter daily use by commodity, our percentile, hour-of-day profiles, outliers, heating slopes."""
+    return ctx().utility.neighborhood(max(1, min(days, 60)))
+
+
+@api.get("/api/utility/meter/{serial}")
+def utility_meter(serial: int, days: float = 1):
+    d = ctx().utility.meter_detail(serial, max(0.25, min(days, 31)))
+    if d is None:
+        raise HTTPException(404, "no such meter")
+    return d
+
+
+@api.post("/api/utility/test")
+def utility_test(body: dict = Body(...)):
+    """{action: start|stop|clear, commodity, note}: a tap test (use water/power at a known time)."""
+    if body.get("action") not in ("start", "stop", "clear"):
+        raise HTTPException(400, "action must be start, stop or clear")
+    return ctx().utility.test(body)
+
+
+@api.get("/api/homeassistant")
+def ha_status():
+    return ctx().ha.public_status()
+
+
+@api.put("/api/homeassistant")
+def ha_configure(body: dict = Body(...)):
+    """{url, token? | token_file?, entities?: {heat, fan, outdoor}} (read-only use); {url: null} turns it off."""
+    return ctx().ha.configure(body)
+
+
 @api.get("/api/hotspots")
 def get_hotspots(limit: int = 100):
     return ctx().store.hotspots(limit)

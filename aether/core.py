@@ -2,30 +2,49 @@
 
 import glob
 import json
+import shutil
+import subprocess
 import threading
 import time
 
 from .bus import Bus
 from .camera import Camera
 from .flightinfo import FlightInfo
+from .homeassistant import HomeAssistant
 from .missions import MISSIONS
 from .missions.base import reap_orphans
 from .spurs import SpurMask
 from .store import Store
+from .utility import Utility
 from .util import now_iso
 
 RTL_USB_IDS = {("0bda", "2838"), ("0bda", "2832")}
 
 
-def radio_present() -> bool:
+def _radio_usb_id() -> str | None:
     for d in glob.glob("/sys/bus/usb/devices/*"):
         try:
             with open(f"{d}/idVendor") as v, open(f"{d}/idProduct") as p:
-                if (v.read().strip(), p.read().strip()) in RTL_USB_IDS:
-                    return True
+                vp = (v.read().strip(), p.read().strip())
         except OSError:
             continue
-    return False
+        if vp in RTL_USB_IDS:
+            return ":".join(vp)
+    return None
+
+
+def radio_present() -> bool:
+    return _radio_usb_id() is not None
+
+
+# A dongle can wedge so every tool that opens it fails on its first register write (libusb -9), and it
+# stays that way until it is re-plugged (seen 2026-12-16 after back-to-back restarts). rtlamr shows it
+# as a read timeout from rtl_tcp. A USB reset clears it.
+WEDGE_SIGNS = ("rtlsdr_demod_write_reg failed with -9", "i/o timeout")
+
+
+def mission_wedged(m) -> bool:
+    return m.state == "error" and any(s in (m.error or "") for s in WEDGE_SIGNS)
 
 
 DEFAULT_ROAM = [
@@ -51,8 +70,10 @@ FOCUSES = [
      "blurb": "Home weather stations and thermometers on 433.92 MHz, every reading they send.",
      "steps": [{"type": "ism", "params": {"freq_mhz": 433.92}, "duration_s": 600}]},
     {"id": "meters", "name": "Utility meters", "icon": "ϟ", "results": "#devices?kind=meter",
-     "blurb": "Electric, gas and water meter readings on 900 MHz, continuously.",
-     "steps": [{"type": "meters", "params": {}, "duration_s": 600}]},
+     "blurb": "Electric, gas and water meter readings on 915 MHz, continuously.",
+     # rtl_433, not rtlamr: at 915 MHz it hears ~90 meters (SCM, SCM+, IDM and Neptune R900) where
+     # rtlamr at 912.6 MHz heard 12. 2.4 Msps catches ~30% more meters than 1 Msps (A/B, 2026-12-16).
+     "steps": [{"type": "ism", "params": {"freq_mhz": 915.0, "rate": 2_400_000}, "duration_s": 600}]},
     {"id": "aircraft", "name": "Aircraft", "icon": "✈", "results": "#map",
      "blurb": "ADS-B on 1090 MHz: every plane in range, with smooth tracks on the map.",
      "steps": [{"type": "adsb", "params": {}, "duration_s": 600}]},
@@ -73,11 +94,14 @@ class App:
         self.spurs_direct = SpurMask(self.store, path="direct")
         self.flightinfo = FlightInfo(self.store, enabled=lambda: self.store.settings().get("online_lookup", True))
         self.camera = self.store.camera = Camera(self.store)
+        self.ha = HomeAssistant(self.store)
+        self.utility = self.store.utility = Utility(self.store, self.ha)
         self.lock = threading.RLock()
         self.mission = None
         self.roam = Roam(self)
         self._dirty = threading.Event()
         self._counts = (0.0, None)
+        self._last_usb_reset = 0.0
         reap_orphans(lambda m: self.log(m, "warn"))
 
     def resume(self):
@@ -153,6 +177,19 @@ class App:
             self.log(f"mission stop: {m.type}")
             m.stop()
             time.sleep(0.6)  # let libusb release the dongle before the next tool opens it
+            if mission_wedged(m):
+                self._usb_reset()
+
+    def _usb_reset(self):
+        """Re-plug the dongle in software; at most once a minute, so a real fault can't loop on it."""
+        vid = _radio_usb_id()
+        if not vid or not shutil.which("usbreset") or time.time() - self._last_usb_reset < 60:
+            return
+        self._last_usb_reset = time.time()
+        self.log("the radio stopped responding (libusb -9), so resetting its USB connection", "warn")
+        r = subprocess.run(["usbreset", vid], capture_output=True, text=True, timeout=10)
+        self.log(f"usbreset: {(r.stdout + r.stderr).strip() or r.returncode}")
+        time.sleep(1.5)  # let it re-enumerate
 
     def shutdown(self):
         self.shutting_down = True

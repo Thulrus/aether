@@ -1096,3 +1096,48 @@ details.raw summary { cursor: pointer; color: var(--dim); font-size: 11px; lette
 .roam-focus-panel { padding: 10px 12px; }
 
 .warn-text { color: var(--amber); }
+
+/* ---------- utilities ---------- */
+.ut-status-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; }
+.ut-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+.ut-tile { border: 1px solid var(--line); border-top: 2px solid var(--c); background: var(--panel2); border-radius: var(--r); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.ut-tile-h { font-size: 11px; letter-spacing: 0.16em; color: var(--text-hi); }
+.ut-tile-row { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 6px; align-items: end; }
+.ut-big { font-size: 24px; font-weight: 700; color: var(--text-hi); font-variant-numeric: tabular-nums; }
+.ut-mid { font-size: 16px; color: var(--text-hi); font-variant-numeric: tabular-nums; }
+.ut-tile-foot { display: flex; gap: 6px; font-size: 10px; flex-wrap: wrap; }
+.ut-tile-empty { font-size: 11px; padding: 10px 0; }
+.ut-small { font-size: 10px; margin: 4px 0 6px; line-height: 1.5; }
+.ut-tl-note { font-size: 10px; margin-top: 4px; }
+.ut-cols { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 12px; }
+.ut-events { max-height: 380px; overflow: auto; }
+.ut-ev-sum { font-size: 12px; margin: 2px 0 8px; }
+.ut-ev-table td { font-size: 11px; }
+.ut-ident-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.ut-ident-col { border-left: 2px solid var(--c); padding-left: 10px; min-width: 0; }
+.ut-ident-h { font-size: 11px; letter-spacing: 0.14em; color: var(--text-hi); margin-bottom: 4px; }
+.ut-ident-col .btn { margin-top: 2px; }
+.ut-test-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; }
+.ut-test-row select { background: var(--panel2); color: var(--text-hi); border: 1px solid var(--line2); font: inherit; font-size: 11px; padding: 2px 4px; }
+.ut-test-res { margin-top: 8px; font-size: 11px; }
+.ut-hood-sec { border-left: 2px solid var(--c); padding: 2px 0 8px 10px; margin-bottom: 12px; }
+.ut-hood-h { font-size: 11px; letter-spacing: 0.14em; color: var(--text-hi); margin-bottom: 4px; }
+.ut-hood-you { font-size: 12px; margin: 4px 0; }
+.ut-sub { font-size: 9px; letter-spacing: 0.2em; color: var(--green); margin: 8px 0 2px; }
+.ut-outliers { margin: 2px 0; padding-left: 18px; font-size: 11px; line-height: 1.6; }
+.ut-all summary { cursor: pointer; margin-bottom: 0; }
+.ut-all[open] summary { margin-bottom: 8px; }
+.ut-table { overflow: auto; max-height: 60vh; }
+.uc { position: relative; }
+.uc svg { display: block; font-family: var(--mono); }
+.uc-tip { position: absolute; z-index: 5; pointer-events: none; background: rgba(4, 7, 10, 0.96); border: 1px solid var(--line2);
+  border-radius: 3px; padding: 6px 8px; font-size: 11px; min-width: 150px; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5); }
+.uc-tip-h { color: var(--text-hi); margin-bottom: 4px; }
+.uc-tip-row { display: flex; align-items: center; gap: 6px; }
+.uc-tip-row b { margin-left: auto; color: var(--text-hi); font-variant-numeric: tabular-nums; }
+.uc-sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+@media (max-width: 900px) {
+  .ut-tiles, .ut-ident-grid, .ut-cols { grid-template-columns: 1fr; }
+}
+.ut-ident-col .grid-table td, .ut-ident-col .grid-table th { white-space: normal; padding: 4px 5px; }
+.ut-ident-col .grid-table { table-layout: auto; }

@@ -16,8 +16,9 @@ import sweep from './views/sweep.js';
 import mapView from './views/map.js';
 import roam from './views/roam.js';
 import log from './views/log.js';
+import utilities from './views/utilities.js';
 
-const VIEWS = [ops, spectrum, devices, sweep, mapView, roam, log];
+const VIEWS = [ops, spectrum, devices, sweep, mapView, roam, log, utilities];
 const NAV = {
   ops: { label: 'OVERVIEW', hint: "what's happening" },
   spectrum: { label: 'SPECTRUM', hint: 'tune & listen' },
@@ -26,6 +27,7 @@ const NAV = {
   map: { label: 'MAP', hint: 'planes & beacons' },
   roam: { label: 'ROAM', hint: 'autopilot' },
   log: { label: 'LOG', hint: 'raw history' },
+  utilities: { label: 'UTILITIES', hint: 'meters & usage' },
 };
 const byId = Object.fromEntries(VIEWS.map((v) => [v.id, v]));
 let current = null;
