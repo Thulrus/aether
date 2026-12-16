@@ -11,7 +11,14 @@ const COMS = ['electric', 'gas', 'water'];
 const NAME = { electric: 'Electric', gas: 'Gas', water: 'Water' };
 const ICON = { electric: 'ϟ', gas: '🔥', water: '💧' };
 const DAY_UNIT = { electric: 'kWh', gas: 'ft³', water: 'gal' };
-const THERM_FT3 = 96.4;   // ~1 therm per 96 ft³ (typical pipeline gas, 1,037 BTU/ft³)
+const money = (v) => (v === null || v === undefined || !Number.isFinite(v)) ? '—'
+  : '$' + v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const PRICE_FIELDS = [   // the user's rates, from their bills (stored server-side)
+  ['electric_kwh', 'Electric', '$ per kWh', 'The rate for the next kWh (the upper tier if the bill has tiers).'],
+  ['gas_dth', 'Gas', '$ per Dth', 'Dekatherm price on the gas bill (1 Dth = 10 therms).'],
+  ['gas_btu_factor', 'Gas heat content', 'Dth per Mcf', "The bill's BTU / heat-content factor. About 1.037 at sea level, lower at altitude."],
+  ['water_kgal', 'Water', '$ per 1,000 gal', 'The volume rate on the water bill.'],
+];
 
 const view = {
   id: 'utilities', label: 'UTILITIES', icon: 'ϟ',
@@ -107,6 +114,21 @@ const view = {
   async loadOverview() {
     try { this.data.ov = await get('/api/utility', { quiet: true }); } catch { return; }
     this.renderStatus(); this.renderIdent(); this.renderTest(); this.renderTable();
+    if (this.data.home) this.renderHome();     // costs come with the overview
+    if (this.data.bd) this.renderBreakdown();
+  },
+
+  /* ---------- prices ---------- */
+
+  unitPrice(c) { return this.data.ov?.prices?.per_unit?.[c] ?? null; },
+  cost(c, amount) {
+    const p = this.unitPrice(c);
+    return p === null || amount === null || amount === undefined ? null : amount * p;
+  },
+  gasFactor() { return this.data.ov?.prices?.gas_btu_factor ?? 1.037; },
+  costNote(c, amount) {
+    const v = this.cost(c, amount);
+    return v === null ? '' : ` <span class="dim">· ${money(v)}</span>`;
   },
   async loadHome() {
     try { this.data.home = await get('/api/utility/home?days=' + this.days, { quiet: true }); } catch { return; }
@@ -197,9 +219,9 @@ const view = {
     const part = (x) => x && x.v !== null && x.cov < 0.95 ? `<span class="dim" title="Only ${Math.round(x.cov * 100)}% of this span was heard precisely">~</span>` : '';
     const v = (x) => x && x.v !== null ? fmtVal(x.v) : '—';
     const extra = [];
-    if (c === 'gas' && m.avg_day) extra.push(`≈ ${fmtVal(m.avg_day / THERM_FT3, 1)} therms/day`);
+    if (c === 'gas' && m.avg_day) extra.push(`≈ ${fmtVal(m.avg_day * this.gasFactor() / 100, 1)} therms/day`);
     const sc = (this.data.ov?.identify?.by?.[c] || []).find((x) => x.serial === m.serial);
-    if (c === 'gas' && sc?.furnace_btuh) extra.push(`furnace ≈ ${fmtVal(sc.furnace_btuh / 1000, 0)}k BTU/h (${fmtVal(sc.furnace_ft3h, 0)} ft³/h)`);
+    if (c === 'gas' && sc?.furnace_ft3h) extra.push(`furnace ≈ ${fmtVal(sc.furnace_ft3h * this.gasFactor(), 0)}k BTU/h (${fmtVal(sc.furnace_ft3h, 0)} ft³/h)`);
     if (c === 'electric' && sc?.blower_w) extra.push(`blower ≈ ${fmtVal(sc.blower_w, 0)} W`);
     if (c === 'electric' && m.last_hour !== null) extra.push(`last hour ${fmtVal(m.last_hour, 2)} kW avg`);
     if (c === 'water' && m.leak_check) {
@@ -215,8 +237,18 @@ const view = {
         <div><div class="ut-mid">${part(m.yesterday)}${v(m.yesterday)}</div><div class="tile-l">YESTERDAY</div></div>
         <div><div class="ut-mid">${m.avg_day !== null ? (m.avg_estimated ? '~' : '') + fmtVal(m.avg_day) : '—'}</div><div class="tile-l">AVG / DAY</div></div>
       </div>
+      ${this.tileCost(c, m)}
       <div class="ut-tile-foot dim">${extra.join(' · ') || '&nbsp;'}<span class="grow"></span>heard ${m.last_heard ? ago(m.last_heard * 1000) : 'never'}</div>
     </div>`;
+  },
+
+  tileCost(c, m) {
+    if (this.unitPrice(c) === null) return '';
+    const val = (x) => x && x.v !== null ? money(this.cost(c, x.v)) : '—';
+    const avg = m.avg_day !== null ? this.cost(c, m.avg_day) : null;
+    return `<div class="ut-tile-cost"><span>${val(m.today)} <span class="dim">today</span></span>
+      <span>${val(m.yesterday)} <span class="dim">yesterday</span></span>
+      <span title="Average day × 30.4, at your marginal rate (no fixed charges or taxes)">${avg === null ? '—' : money(avg)}<span class="dim">/day ≈ </span>${avg === null ? '—' : money(avg * 30.4)}<span class="dim">/month</span></span></div>`;
   },
 
   renderEvents() {
@@ -236,7 +268,7 @@ const view = {
       const mins = furnace.reduce((s, e) => s + e.minutes, 0);
       const ft3 = furnace.reduce((s, e) => s + (e.amount || 0), 0);
       head = `<div class="ut-ev-sum"><span style="color:${UCOLOR.gas}">🔥</span> Furnace: <b>${furnace.length}</b> cycles,
-        <b>${fmtVal(mins / 60, 1)} h</b> burning${ft3 ? `, about <b>${fmtVal(ft3, 0)} ft³</b> of gas` : ''} in this window
+        <b>${fmtVal(mins / 60, 1)} h</b> burning${ft3 ? `, about <b>${fmtVal(ft3, 0)} ft³</b> of gas${this.cost('gas', ft3) !== null ? ` (<b>${money(this.cost('gas', ft3))}</b>)` : ''}` : ''} in this window
         (average cycle ${fmtVal(mins / furnace.length, 1)} min).</div>`;
     }
     if (!evs.length) {
@@ -247,7 +279,7 @@ const view = {
       evs.slice(0, 80).map((e, i) => `<tr data-i="${i}">
         <td class="nowrap"><span class="uc-sw" style="background:${UCOLOR[e.com]}"></span>${esc(fmtWhen(e.start))}</td>
         <td>${esc(e.guess)}</td>
-        <td class="num">${e.amount !== null && e.amount !== undefined ? fmtVal(e.amount) + ' ' + esc(e.unit) : '—'}</td>
+        <td class="num">${e.amount !== null && e.amount !== undefined ? fmtVal(e.amount) + ' ' + esc(e.unit) + this.costNote(e.com, e.amount) : '—'}</td>
         <td class="num">${fmtVal(e.minutes, 0)} min</td>
         <td class="num">${e.rate !== undefined && e.rate !== null ? fmtVal(e.rate) + ' ' + esc(e.rate_unit) : ''}</td>
         <td class="nowrap">${this.nameCell(e)}</td></tr>`).join('') +
@@ -292,23 +324,29 @@ const view = {
     const el = $('.ut-daily', this.root);
     if (!rows.length) { el.innerHTML = '<div class="empty small">No whole days yet.</div>'; return; }
     const cell = (v, d) => v === null || v === undefined ? '<td class="num dim">—</td>' : `<td class="num">${fmtVal(v, d)}</td>`;
+    const priced = COMS.filter((c) => this.unitPrice(c) !== null && this.data.home?.mine?.[c]);
+    const anyPrice = priced.length > 0;
+    const dayCost = (r) => {
+      if (priced.some((c) => r[c] === null || r[c] === undefined)) return '<td class="num dim">—</td>';
+      return `<td class="num">${money(priced.reduce((sum, c) => sum + this.cost(c, r[c]), 0))}</td>`;
+    };
     const pcell = (v, h) => v === null || v === undefined ? '<td class="num dim">—</td>' :
       h ? `<td class="num" title="Only ${fmtVal(h, 0)} h of this day were heard">${fmtVal(v, 0)}<span class="dim">*</span></td>` : `<td class="num">${fmtVal(v, 0)}</td>`;
-    el.innerHTML = `<table class="grid-table"><thead><tr><th>DAY</th><th class="num">kWh</th><th class="num">GAS ft³</th><th class="num" title="Gas the furnace burned">· FURNACE</th><th class="num" title="Water heater, stove, pilots">· OTHER</th><th class="num">WATER gal</th><th class="num">FURNACE h</th><th class="num">CYCLES</th><th class="num">OUTSIDE °F</th></tr></thead><tbody>` +
+    el.innerHTML = `<table class="grid-table"><thead><tr><th>DAY</th><th class="num">kWh</th><th class="num">GAS ft³</th><th class="num" title="Gas the furnace burned">· FURNACE</th><th class="num" title="Water heater, stove, pilots">· OTHER</th><th class="num">WATER gal</th><th class="num">FURNACE h</th><th class="num">CYCLES</th><th class="num">OUTSIDE °F</th>${anyPrice ? '<th class="num" title="Electric + gas + water at your marginal rates (no fixed charges or taxes)">COST</th>' : ''}</tr></thead><tbody>` +
       rows.map((r) => `<tr><td class="nowrap">${esc(new Date(r.start * 1000).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }))}</td>
-        ${cell(r.electric, 1)}${cell(r.gas, 0)}${pcell(r.gas_furnace, r.gas_partial_h)}${pcell(r.gas_other, r.gas_partial_h)}${cell(r.water, 0)}${cell(r.furnace_h, 1)}${cell(r.cycles, 0)}${cell(r.outdoor_f, 0)}</tr>`).join('') +
+        ${cell(r.electric, 1)}${cell(r.gas, 0)}${pcell(r.gas_furnace, r.gas_partial_h)}${pcell(r.gas_other, r.gas_partial_h)}${cell(r.water, 0)}${cell(r.furnace_h, 1)}${cell(r.cycles, 0)}${cell(r.outdoor_f, 0)}${anyPrice ? dayCost(r) : ''}</tr>`).join('') +
       `</tbody></table><div class="dim ut-small">A dash means the radio missed too much of that day to total it; * means only part of the day was heard. Furnace hours come from Home Assistant.</div>`;
   },
 
   /* ---------- where it goes ---------- */
 
-  bars(parts, color, unit, digits) {
+  bars(parts, color, unit, digits, com) {
     const max = Math.max(...parts.map((p) => p.v), 1e-9);
     return `<div class="ut-bars">${parts.map((p) => `
       <div class="ut-bar-row" title="${esc(p.name)}: ${fmtVal(p.v, digits)} ${esc(unit)}${p.share !== undefined ? ' (' + Math.round(p.share * 100) + '%)' : ''}">
         <div class="ut-bar-name">${esc(p.name)}</div>
         <div class="ut-bar-track"><div class="ut-bar" style="width:${Math.max(0.5, (p.v / max) * 100)}%;background:${color};opacity:${p.dim ? 0.45 : 1}"></div></div>
-        <div class="ut-bar-v">${fmtVal(p.v, digits)} <span class="dim">${esc(unit)}</span></div>
+        <div class="ut-bar-v">${fmtVal(p.v, digits)} <span class="dim">${esc(unit)}</span>${com ? this.costNote(com, p.v) : ''}</div>
         <div class="ut-bar-s dim">${p.share !== undefined ? Math.round(p.share * 100) + '%' : ''}</div>
       </div>`).join('')}</div>`;
   },
@@ -322,8 +360,8 @@ const view = {
     if (es) {
       const parts = es.parts.map((p) => ({ name: p.name, v: p.kwh, share: p.share, dim: /other|unlabelled/.test(p.name) }));
       cols.push(`<div class="ut-bd-col" style="--c:${UCOLOR.electric}">
-        <div class="ut-ident-h">${ICON.electric} ELECTRIC <span class="dim">· ${fmtVal(es.total, 1)} kWh over the ${fmtVal(es.hours, 0)} h of 5-minute data heard</span></div>
-        ${this.bars(parts, UCOLOR.electric, 'kWh', 1)}
+        <div class="ut-ident-h">${ICON.electric} ELECTRIC <span class="dim">· ${fmtVal(es.total, 1)} kWh over the ${fmtVal(es.hours, 0)} h of 5-minute data heard${this.cost('electric', es.total) !== null ? ` · ${money(this.cost('electric', es.total))}` : ''}</span></div>
+        ${this.bars(parts, UCOLOR.electric, 'kWh', 1, 'electric')}
         <div class="dim ut-small">Always on: ${fmtVal(es.always_on_kw * 1000, 0)} W, the quietest the house gets (fridge and freezer on average, standby, network gear).
           The blower is exact: Home Assistant's run time × its measured step. Big loads are anything ≥ 1 kW above the always-on level for 10 min or more: name them in <b>What happened</b>, and look-alikes get the same name.</div>
       </div>`);
@@ -335,9 +373,9 @@ const view = {
         { name: 'water heater & other', v: sp.other, share: sp.other / sp.total, dim: true }];
       const m = g.model;
       cols.push(`<div class="ut-bd-col" style="--c:${UCOLOR.gas}">
-        <div class="ut-ident-h">${ICON.gas} GAS <span class="dim">· ${fmtVal(sp.total, 0)} ft³ over ${fmtVal(sp.hours, 0)} h (${fmtVal(sp.total / sp.hours * 24, 0)} ft³/day)</span></div>
-        ${this.bars(parts, UCOLOR.gas, 'ft³', 0)}
-        <div class="dim ut-small">The furnace burns <b>${fmtVal(m.rate_ft3h, 0)} ft³/h</b> once lit (about ${fmtVal(m.rate_ft3h * 1.037, 0)}k BTU/h at sea-level gas; less at altitude),
+        <div class="ut-ident-h">${ICON.gas} GAS <span class="dim">· ${fmtVal(sp.total, 0)} ft³ over ${fmtVal(sp.hours, 0)} h (${fmtVal(sp.total / sp.hours * 24, 0)} ft³/day${this.cost('gas', sp.total) !== null ? `, ${money(this.cost('gas', sp.total / sp.hours * 24))}/day` : ''})</span></div>
+        ${this.bars(parts, UCOLOR.gas, 'ft³', 0, 'gas')}
+        <div class="dim ut-small">The furnace burns <b>${fmtVal(m.rate_ft3h, 0)} ft³/h</b> once lit (about ${fmtVal(m.rate_ft3h * this.gasFactor(), 0)}k BTU/h${this.data.ov?.prices?.gas_factor_assumed !== false ? ' at sea-level gas; less at altitude' : " at your bill's heat content"}${this.cost('gas', m.rate_ft3h) !== null ? `, ${money(this.cost('gas', m.rate_ft3h))} per hour of burning` : ''}),
           fitted from ${fmtInt(m.pairs)} pairs of readings, lighting ${m.ignition_s} s after each heat call. It ran ${fmtVal(sp.burn_hours, 1)} h in this window.
           The steady background is ${fmtVal(m.base_ft3h, 1)} ft³/h (a pilot light is about 0.4–0.8).
           ${g.events} burn${g.events === 1 ? '' : 's'} the furnace doesn't explain (${fmtVal(g.event_ft3, 0)} ft³) are listed under <b>What happened → GAS</b>.</div>
@@ -346,12 +384,41 @@ const view = {
       cols.push(`<div class="ut-bd-col" style="--c:${UCOLOR.gas}"><div class="ut-ident-h">${ICON.gas} GAS</div><div class="empty small">Not enough readings in this window yet.</div></div>`);
     }
     el.innerHTML = `<div class="ut-bd-grid">${cols.join('') || '<div class="empty small">Needs your meters identified and some hours of meter focus.</div>'}</div>
+      ${this.priceEditor()}
       <details class="ut-limits"><summary class="dim">What can't be split, and why</summary><ul class="ut-outliers">
         <li>Loads under ~150 W (a fridge's compressor, TVs, computers, lights): the electric meter counts 10 Wh, so a 5-minute interval only shows power in 120 W steps. They stay in <i>always on</i> and <i>other</i>.</li>
         <li>Similar big loads at the same time (oven, dryer element, space heater are all 3–5 kW of plain heating): told apart only by length, on/off pattern and the names you give.</li>
         <li>Gas energy: meters count cubic feet; BTU and therms need the conversion factor on the gas bill (it changes with altitude).</li>
         <li>Gaps: any time the radio is busy with something else, the meters go unheard. Totals across a gap are still exact, but events inside it are lost.</li>
       </ul></details>`;
+  },
+
+  priceEditor() {
+    const pr = this.data.ov?.prices;
+    if (!pr) return '';
+    const r = pr.rates || {};
+    const set = PRICE_FIELDS.filter(([k]) => r[k]).length;
+    return `<details class="ut-limits ut-prices" ${this.pricesOpen ? 'open' : ''}><summary class="dim">Prices
+        ${set ? `<span class="dim">· ${set} of ${PRICE_FIELDS.length} set</span>` : '· <span class="amber">not set: add your rates to see costs</span>'}</summary>
+      <div class="ut-price-grid">${PRICE_FIELDS.map(([k, label, unit, help]) => `
+        <label title="${esc(help)}"><span>${esc(label)}</span>
+          <input type="number" step="any" min="0" class="ut-price" data-k="${k}" value="${r[k] ?? ''}" placeholder="${k === 'gas_btu_factor' ? '1.037' : ''}">
+          <span class="dim">${esc(unit)}</span></label>`).join('')}
+        <button class="btn btn-xs ut-price-save">SAVE</button></div>
+      <div class="dim ut-small">Costs use these as marginal rates: what one more kWh, ft³ or gallon costs. Fixed monthly charges and taxes aren't included, so a bill will be higher.
+        ${pr.gas_factor_assumed ? "Gas heat content isn't set, so gas costs assume sea-level gas (1.037 Dth/Mcf). Copy the factor from your bill for exact figures." : ''}</div>
+    </details>`;
+  },
+
+  async savePrices() {
+    const body = {};
+    for (const i of $$('.ut-price', this.root)) body[i.dataset.k] = i.value.trim() === '' ? null : +i.value;
+    try {
+      this.data.ov = await patch('/api/utility', { prices: body });
+    } catch { return; }
+    this.pricesOpen = true;
+    toast('Prices saved.', 'ok');
+    this.renderHome(); this.renderBreakdown();
   },
 
   /* ---------- identification ---------- */
@@ -513,6 +580,8 @@ const view = {
     } else if (b.classList.contains('ut-test-clear')) {
       await post('/api/utility/test', { action: 'clear' });
       this.loadOverview();
+    } else if (b.classList.contains('ut-price-save')) {
+      this.savePrices();
     } else if (b.classList.contains('ut-name-yes')) {
       this.nameEvent(+b.closest('tr').dataset.i, b.dataset.l);
     } else if (b.classList.contains('ut-unname')) {

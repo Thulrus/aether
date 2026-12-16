@@ -262,8 +262,12 @@ def utility_overview():
 
 @api.patch("/api/utility")
 def utility_patch(body: dict = Body(...)):
-    """{mine?: {electric|gas|water: serial|null}, units?: {serial: units-per-count|null}}"""
-    return ctx().utility.patch(body)
+    """{mine?: {electric|gas|water: serial|null}, units?: {serial: units-per-count|null},
+    prices?: {electric_kwh|gas_dth|gas_btu_factor|water_kgal: number|null}}"""
+    try:
+        return ctx().utility.patch(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
 
 
 @api.get("/api/utility/home")

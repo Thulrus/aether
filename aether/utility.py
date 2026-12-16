@@ -45,6 +45,8 @@ PRECISE_GAP_S = 1800           # a gap this short places usage well enough to co
 UNITS = {"electric": (0.01, "kWh"), "gas": (1.0, "ft³"), "water": (0.1, "gal")}
 R900_FLAGS = ("leak", "leaknow", "backflow", "nouse")
 BTU_PER_FT3 = 1037
+# The user's rates, from their bills (set in the UI; stored in the DB, never in code)
+PRICE_KEYS = ("electric_kwh", "gas_dth", "gas_btu_factor", "water_kgal")
 CACHE_S = 120
 
 
@@ -234,8 +236,40 @@ class Utility:
                 else:
                     units[str(int(k))] = float(v)
             c["units"] = units
+        if isinstance(body.get("prices"), dict):
+            prices = dict(c.get("prices") or {})
+            for k, v in body["prices"].items():
+                if k not in PRICE_KEYS:
+                    raise ValueError(f"unknown price {k!r}")
+                if v in (None, ""):
+                    prices.pop(k, None)
+                else:
+                    v = float(v)
+                    if not 0 < v < 1000:
+                        raise ValueError(f"{k} out of range")
+                    prices[k] = v
+            c["prices"] = prices
         self._put_cfg(c)
         return self.overview()
+
+    def prices(self) -> dict:
+        """The user's rates (from their bills), plus the cost per meter unit they imply.
+
+        Rates are marginal: what one more kWh / ft³ / gallon costs, before fixed monthly
+        charges and taxes. Gas is billed per dekatherm; a meter's ft³ becomes Dth through the
+        bill's heat-content ("BTU") factor, in Dth per Mcf, which is lower at altitude.
+        """
+        p = dict(self.cfg().get("prices") or {})
+        factor = p.get("gas_btu_factor")
+        out = {"rates": p, "gas_btu_factor": factor or BTU_PER_FT3 / 1000, "gas_factor_assumed": not factor,
+               "per_unit": {}}
+        if p.get("electric_kwh"):
+            out["per_unit"]["electric"] = p["electric_kwh"]
+        if p.get("gas_dth"):
+            out["per_unit"]["gas"] = p["gas_dth"] * out["gas_btu_factor"] / 1000  # $ per ft³
+        if p.get("water_kgal"):
+            out["per_unit"]["water"] = p["water_kgal"] / 1000                       # $ per gallon
+        return out
 
     # ------------------------------------------------------------ ingest
 
@@ -894,7 +928,7 @@ class Utility:
                 "rssi_max": m["rssi_max"], "flags": m["flags"], "intervals": m.get("phase") is not None,
                 "match": rank.get(s), "mine": mine_serials.get(s)})
         return {"meters": meters, "mine": mine, "identify": ident, "tests": self.test_results(),
-                "homeassistant": self.ha.public_status(), "now": now}
+                "homeassistant": self.ha.public_status(), "prices": self.prices(), "now": now}
 
     def neighborhood(self, days=7.0) -> dict:
         key = ("hood", days)

@@ -60,7 +60,10 @@ Roam mode drives missions automatically; a manual mission start while roaming st
   (`t`, plus `blower_w`), gas and the rest correlate reading changes with the furnace call (`r`, plus `furnace_ft3h`, `furnace_btuh`),
   water correlates with our gas meter's non-furnace burns. `Verdict` = `{serial, score, metric, second, confidence: high|possible|unclear}`;
   an unconfirmed `high` verdict counts as ours until the user picks.
-- `PATCH /api/utility` body `{mine?: {commodity: serial|null}, units?: {serial: units-per-count|null}}` → same as GET
+- `PATCH /api/utility` body `{mine?: {commodity: serial|null}, units?: {serial: units-per-count|null}, prices?: {electric_kwh|gas_dth|gas_btu_factor|water_kgal: number|null}}` → same as GET
+  (400 on an unknown price key or a value out of range). GET also returns `prices` = `{rates, gas_btu_factor, gas_factor_assumed, per_unit: {electric: $/kWh, gas: $/ft³, water: $/gal}}`:
+  the user's marginal rates from their bills (gas is billed per dekatherm; ft³ → Dth uses the bill's heat-content factor in Dth/Mcf,
+  1.037 when not set). Rates live in the database, never in code. The UI multiplies usage by `per_unit`; fixed charges and taxes are not included.
 - `GET /api/utility/home?days=1` → `{start, end, bucket (s), mine, meters: {commodity: {serial, confirmed, unit, scale, series: [{t, v, cov}],
   today: {v, cov}, yesterday: {v, cov}, avg_day, avg_estimated, last_hour, last_heard, flags, events: [Event], leak_check?}},
   heat: [[on, off]], outdoor: [[t, °F]], daily: [{day, start, electric, gas, water, furnace_h, cycles, outdoor_f, hdd}]}`.
