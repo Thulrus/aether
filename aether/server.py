@@ -286,6 +286,21 @@ def utility_meter(serial: int, days: float = 1):
     return d
 
 
+@api.get("/api/utility/breakdown")
+def utility_breakdown(days: float = 7):
+    """Where our energy goes: furnace vs other gas, electric always-on / blower / labelled loads / other."""
+    return ctx().utility.breakdown.summary(max(1, min(days, 60)))
+
+
+@api.post("/api/utility/label")
+def utility_label(body: dict = Body(...)):
+    """{kind: electric|gas, start, label|null, features?}: name an event; similar events get it suggested."""
+    try:
+        return ctx().utility.breakdown.set_label(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+
+
 @api.post("/api/utility/test")
 def utility_test(body: dict = Body(...)):
     """{action: start|stop|clear, commodity, note}: a tap test (use water/power at a known time)."""

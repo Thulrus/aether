@@ -72,6 +72,13 @@ Roam mode drives missions automatically; a manual mission start while roaming st
 - `GET /api/utility/meter/{serial}?days=1` → `{serial, commodity, unit, scale, bucket, series, types, heard, flags, intervals, slot_ratio}`
 - `POST /api/utility/test` body `{action: start|stop|clear, commodity?, note?}` → `{tests: [TapTest]}`;
   `TapTest` = `{id, commodity, start, end, ranked: [{serial, used, expected, excess, cov}], pending, winner?}`
+- `GET /api/utility/breakdown?days=7` → `{days, start, end, electric: {total, hours, always_on_kw, parts: [{name, kwh, share}]}, gas: {model, split, events, event_ft3},
+  daily, labels}`. `model` = `{rate_ft3h, base_ft3h, pairs, burn_hours, ignition_s}`: the furnace's burn rate fitted from our gas meter's
+  readings against the HA heat call (base ≥ 0, burns start `ignition_s` after the call). `split` = `{total, furnace, other, burn_hours, hours, whole}`
+  over the first and last reads in the window. `events` are burns the furnace doesn't explain (kind `gas`, rate in ft³/h).
+  Electric `Event`s in `/home` carry `features`, and either `label` (named by the user) or `suggest: {label, like, distance}` (nearest named look-alike).
+- `POST /api/utility/label` body `{kind, start, label | null, features}` → `{labels}`: name an event (or forget the name with `null`);
+  400 on a bad body. Names are stored in the `utility.labels` setting and nothing else is changed.
 - `GET /api/homeassistant` → `{configured, ok, error, last_sync, url, token_file, has_token, entities: {heat, fan, outdoor}, states: {entity: rows}}`
 - `PUT /api/homeassistant` body `{url, token? | token_file?, entities?}` → same. Read-only use; entities are discovered when left out;
   history is copied into `ha_states` every 5 min (first sync: 10 days). `{url: null}` turns it off.

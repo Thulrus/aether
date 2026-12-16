@@ -188,6 +188,8 @@ class Utility:
         self._last: dict[int, dict] = {}
         self._cache: dict = {}
         self._ratio: dict[int, tuple[float, float]] = {}
+        from .breakdown import Breakdown  # noqa: PLC0415 - breakdown builds on this module
+        self.breakdown = Breakdown(self)
         with store.lock:
             store.db.executescript(SCHEMA)
             for r in store.db.execute("SELECT * FROM meter_meta"):
@@ -675,9 +677,9 @@ class Utility:
         if com == "water":
             return self._water_draws(serial, start, end)
         if com == "electric":
-            return self._electric_loads(serial, start, end)
+            return self.breakdown.annotate(self._electric_loads(serial, start, end))
         if com == "gas":
-            return self._furnace_cycles(serial, start, end)
+            return self._furnace_cycles(serial, start, end) + self.breakdown.gas_events(serial, start, end)
         return []
 
     def _water_draws(self, serial, start, end):
@@ -749,15 +751,25 @@ class Utility:
                 cur["peak"] = max(cur["peak"], extra)
             else:
                 cur = None
-        res = []
+        # a cycling load (a dryer's element, an oven holding temperature) dips between bursts: one event
+        merged = []
         for e in out:
+            if merged and e["start"] - (merged[-1]["last"] + SLOT_S) <= 2 * SLOT_S:
+                m_ = merged[-1]
+                m_["last"], m_["kw"], m_["peak"] = e["last"], m_["kw"] + e["kw"], max(m_["peak"], e["peak"])
+                m_["frags"] += 1
+            else:
+                merged.append({**e, "frags": 1})
+        res = []
+        for e in merged:
             if len(e["kw"]) < 2:
                 continue
-            minutes = len(e["kw"]) * 5
+            minutes = (e["last"] + SLOT_S - e["start"]) / 60
             avg = sum(e["kw"]) / len(e["kw"])
             res.append({"kind": "electric", "start": e["start"], "end": e["last"] + SLOT_S,
-                        "amount": round(sum(e["kw"]) / 12, 2), "unit": "kWh", "minutes": minutes,
-                        "rate": round(avg, 2), "rate_unit": "kW above base", "peak_kw": round(e["peak"], 2),
+                        "amount": round(sum(e["kw"]) / 12, 2), "unit": "kWh", "minutes": round(minutes),
+                        "on_minutes": len(e["kw"]) * 5, "fragments": e["frags"],
+                        "rate": round(avg, 2), "rate_unit": "kW extra", "peak_kw": round(e["peak"], 2),
                         "guess": self._guess_load(avg, e["peak"], minutes)})
         return res
 
@@ -777,13 +789,13 @@ class Utility:
         heat, _ = self._ha_spans(start, end)
         if not len(heat):
             return []
-        ident = self.identify()
-        sc = next((x for x in (ident.get("by") or {}).get("gas", []) if x["serial"] == serial), {})
-        burn = sc.get("furnace_ft3h")
+        from .breakdown import IGNITION_S  # noqa: PLC0415
+        model = self.breakdown.furnace_model(serial)
+        burn = model["rate_ft3h"] if model else None
         out = []
         for a, b in heat.iv:
             minutes = (b - a) / 60
-            ft3 = burn * (b - a) / 3600 if burn else None
+            ft3 = burn * max(0, b - a - IGNITION_S) / 3600 if burn else None
             out.append({"kind": "furnace", "start": a, "end": b, "minutes": round(minutes, 1),
                         "amount": None if ft3 is None else round(ft3, 1), "unit": "ft³",
                         "guess": "furnace cycle" + (" (long: recovery or a cold spell)" if minutes > 30 else "")})
@@ -843,6 +855,12 @@ class Utility:
             row = {"day": datetime.fromtimestamp(d).strftime("%Y-%m-%d"), "start": d}
             for com, v in mine.items():
                 row[com] = self.total(v["serial"], d, d + 86400)
+            if "gas" in mine:
+                gs = self.breakdown.gas_split(mine["gas"]["serial"], d, d + 86400)
+                if gs and gs["total"] > 0:
+                    row["gas_furnace"], row["gas_other"] = gs["furnace"], gs["other"]
+                    if not gs["whole"]:
+                        row["gas_partial_h"] = gs["hours"]  # only part of the day was heard
             if self.ha.config():
                 heat = Spans(self.ha.intervals("heat", d, d + 86400))
                 row["furnace_h"] = round(sum(b - a for a, b in heat.iv) / 3600, 2) if len(heat) else 0

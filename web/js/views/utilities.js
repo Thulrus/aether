@@ -15,7 +15,7 @@ const THERM_FT3 = 96.4;   // ~1 therm per 96 ft³ (typical pipeline gas, 1,037 B
 
 const view = {
   id: 'utilities', label: 'UTILITIES', icon: 'ϟ',
-  days: 1, hoodDays: 7,
+  days: 1, hoodDays: 7, bdDays: 7,
   data: {}, timer: null,
 
   init(root) {
@@ -31,11 +31,17 @@ const view = {
         <div class="ut-timeline"></div>
         <div class="dim ut-tl-note"></div>
       </div>
+      <div class="panel">
+        <div class="panel-title">WHERE IT GOES <span class="dim">· your meters split into what uses them</span>
+          <span class="grow"></span>
+          <span class="seg seg-xs ut-bd-range">${[7, 14, 30].map((d) => `<button data-d="${d}" class="${d === 7 ? 'on' : ''}">${d} DAYS</button>`).join('')}</span></div>
+        <div class="ut-bd"></div>
+      </div>
       <div class="ut-cols">
         <div class="panel ut-events-panel">
           <div class="panel-title">WHAT HAPPENED
             <span class="grow"></span><span class="seg seg-xs ut-ev-filter">
-            ${['all', 'electric', 'water', 'gas'].map((k) => `<button data-k="${k}" class="${k === 'all' ? 'on' : ''}">${k === 'gas' ? 'FURNACE' : k.toUpperCase()}</button>`).join('')}</span></div>
+            ${['all', 'electric', 'water', 'gas'].map((k) => `<button data-k="${k}" class="${k === 'all' ? 'on' : ''}">${k.toUpperCase()}</button>`).join('')}</span></div>
           <div class="dim ut-small">Read from the meters. The labels are educated guesses from size and duration.</div>
           <div class="ut-events"></div>
         </div>
@@ -63,12 +69,14 @@ const view = {
     this.bindSeg('.ut-range', (b) => { this.days = +b.dataset.d; this.loadHome(); });
     this.bindSeg('.ut-hood-range', (b) => { this.hoodDays = +b.dataset.d; this.loadHood(); });
     this.bindSeg('.ut-ev-filter', () => this.renderEvents());
+    this.bindSeg('.ut-bd-range', (b) => { this.bdDays = +b.dataset.d; this.loadBreakdown(); });
+    root.addEventListener('change', (e) => this.onChange(e));
     root.addEventListener('click', (e) => this.onClick(e));
     let rz = null;
     window.addEventListener('resize', () => {
       if (!this.visible) return;
       clearTimeout(rz);
-      rz = setTimeout(() => { this.renderHome(); this.renderHood(); }, 200);
+      rz = setTimeout(() => { this.renderHome(); this.renderHood(); this.renderBreakdown(); }, 200);
     });
     on('status', () => { if (this.visible) this.renderStatus(); });
   },
@@ -94,7 +102,7 @@ const view = {
   },
 
   async loadAll() {
-    await Promise.all([this.loadOverview(), this.loadHome(), this.loadHood()]);
+    await Promise.all([this.loadOverview(), this.loadHome(), this.loadHood(), this.loadBreakdown()]);
   },
   async loadOverview() {
     try { this.data.ov = await get('/api/utility', { quiet: true }); } catch { return; }
@@ -103,6 +111,11 @@ const view = {
   async loadHome() {
     try { this.data.home = await get('/api/utility/home?days=' + this.days, { quiet: true }); } catch { return; }
     this.renderHome();
+  },
+  async loadBreakdown() {
+    try { this.data.bd = await get('/api/utility/breakdown?days=' + this.bdDays, { quiet: true }); } catch { return; }
+    this.renderBreakdown();
+    this.renderEvents();
   },
   async loadHood() {
     try { this.data.hood = await get('/api/utility/neighborhood?days=' + this.hoodDays, { quiet: true }); } catch { return; }
@@ -216,6 +229,7 @@ const view = {
     if (k !== 'all') evs = evs.filter((e) => e.com === k);
     if (k === 'all') evs = evs.filter((e) => e.kind !== 'furnace');   // furnace cycles have their own filter
     evs.sort((a, b) => b.start - a.start);
+    this.shownEvents = evs.slice(0, 80);
     const el = $('.ut-events', this.root);
     let head = '';
     if (furnace.length && (k === 'all' || k === 'gas')) {
@@ -229,14 +243,48 @@ const view = {
       el.innerHTML = head + `<div class="empty small">${k === 'water' && !h.meters.water ? 'No water meter assigned yet.' : 'Nothing notable in this window yet.'}</div>`;
       return;
     }
-    el.innerHTML = head + `<table class="grid-table ut-ev-table"><thead><tr><th>WHEN</th><th>WHAT (GUESS)</th><th class="num">HOW MUCH</th><th class="num">FOR</th><th class="num">RATE</th></tr></thead><tbody>` +
-      evs.slice(0, 80).map((e) => `<tr>
+    el.innerHTML = head + `<table class="grid-table ut-ev-table"><thead><tr><th>WHEN</th><th>WHAT (GUESS)</th><th class="num">HOW MUCH</th><th class="num">FOR</th><th class="num">RATE</th><th>NAME</th></tr></thead><tbody>` +
+      evs.slice(0, 80).map((e, i) => `<tr data-i="${i}">
         <td class="nowrap"><span class="uc-sw" style="background:${UCOLOR[e.com]}"></span>${esc(fmtWhen(e.start))}</td>
         <td>${esc(e.guess)}</td>
         <td class="num">${e.amount !== null && e.amount !== undefined ? fmtVal(e.amount) + ' ' + esc(e.unit) : '—'}</td>
         <td class="num">${fmtVal(e.minutes, 0)} min</td>
-        <td class="num">${e.rate !== undefined && e.rate !== null ? fmtVal(e.rate) + ' ' + esc(e.rate_unit) : ''}</td></tr>`).join('') +
+        <td class="num">${e.rate !== undefined && e.rate !== null ? fmtVal(e.rate) + ' ' + esc(e.rate_unit) : ''}</td>
+        <td class="nowrap">${this.nameCell(e)}</td></tr>`).join('') +
       `</tbody></table>`;
+  },
+
+  nameCell(e) {
+    if (e.kind !== 'electric' && e.kind !== 'gas') return '';
+    const opts = (this.data.bd?.labels?.[e.kind] || []);
+    const sel = `<select class="ut-name" title="Name this ${e.kind === 'gas' ? 'burn' : 'load'}: similar ones will get the same name suggested">
+      <option value="">${e.label || e.suggest ? 'rename…' : 'name it…'}</option>${opts.map((o) => `<option>${esc(o)}</option>`).join('')}<option value="__custom">something else…</option></select>`;
+    if (e.label) return `<span class="ok">✓ ${esc(e.label)}</span> <button class="btn btn-xs ut-unname" title="Forget this name">✕</button>`;
+    if (e.suggest) {
+      return `<span class="amber" title="Looks like the one you named on ${esc(fmtWhen(e.suggest.like))}">${esc(e.suggest.label)}?</span>
+        <button class="btn btn-xs ut-name-yes" data-l="${esc(e.suggest.label)}">YES</button> ${sel}`;
+    }
+    return sel;
+  },
+
+  async nameEvent(i, label) {
+    const e = this.shownEvents?.[i];
+    if (!e) return;
+    await post('/api/utility/label', { kind: e.kind, start: e.start, label, features: e.features });
+    toast(label ? `Named "${label}". Similar ${e.kind === 'gas' ? 'burns' : 'loads'} will be suggested as ${label}.` : 'Name removed.', 'ok');
+    this.data.home = null;
+    await Promise.all([this.loadHome(), this.loadBreakdown()]);
+  },
+
+  onChange(e) {
+    const s = e.target.closest('select.ut-name');
+    if (!s || !s.value) return;
+    let label = s.value;
+    if (label === '__custom') {
+      label = (prompt('What was it?') || '').trim();
+      if (!label) { s.value = ''; return; }
+    }
+    this.nameEvent(+s.closest('tr').dataset.i, label);
   },
 
   renderDaily() {
@@ -244,10 +292,66 @@ const view = {
     const el = $('.ut-daily', this.root);
     if (!rows.length) { el.innerHTML = '<div class="empty small">No whole days yet.</div>'; return; }
     const cell = (v, d) => v === null || v === undefined ? '<td class="num dim">—</td>' : `<td class="num">${fmtVal(v, d)}</td>`;
-    el.innerHTML = `<table class="grid-table"><thead><tr><th>DAY</th><th class="num">kWh</th><th class="num">GAS ft³</th><th class="num">WATER gal</th><th class="num">FURNACE h</th><th class="num">CYCLES</th><th class="num">OUTSIDE °F</th></tr></thead><tbody>` +
+    const pcell = (v, h) => v === null || v === undefined ? '<td class="num dim">—</td>' :
+      h ? `<td class="num" title="Only ${fmtVal(h, 0)} h of this day were heard">${fmtVal(v, 0)}<span class="dim">*</span></td>` : `<td class="num">${fmtVal(v, 0)}</td>`;
+    el.innerHTML = `<table class="grid-table"><thead><tr><th>DAY</th><th class="num">kWh</th><th class="num">GAS ft³</th><th class="num" title="Gas the furnace burned">· FURNACE</th><th class="num" title="Water heater, stove, pilots">· OTHER</th><th class="num">WATER gal</th><th class="num">FURNACE h</th><th class="num">CYCLES</th><th class="num">OUTSIDE °F</th></tr></thead><tbody>` +
       rows.map((r) => `<tr><td class="nowrap">${esc(new Date(r.start * 1000).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }))}</td>
-        ${cell(r.electric, 1)}${cell(r.gas, 0)}${cell(r.water, 0)}${cell(r.furnace_h, 1)}${cell(r.cycles, 0)}${cell(r.outdoor_f, 0)}</tr>`).join('') +
-      `</tbody></table><div class="dim ut-small">A dash means the radio missed too much of that day to total it. Furnace hours come from Home Assistant.</div>`;
+        ${cell(r.electric, 1)}${cell(r.gas, 0)}${pcell(r.gas_furnace, r.gas_partial_h)}${pcell(r.gas_other, r.gas_partial_h)}${cell(r.water, 0)}${cell(r.furnace_h, 1)}${cell(r.cycles, 0)}${cell(r.outdoor_f, 0)}</tr>`).join('') +
+      `</tbody></table><div class="dim ut-small">A dash means the radio missed too much of that day to total it; * means only part of the day was heard. Furnace hours come from Home Assistant.</div>`;
+  },
+
+  /* ---------- where it goes ---------- */
+
+  bars(parts, color, unit, digits) {
+    const max = Math.max(...parts.map((p) => p.v), 1e-9);
+    return `<div class="ut-bars">${parts.map((p) => `
+      <div class="ut-bar-row" title="${esc(p.name)}: ${fmtVal(p.v, digits)} ${esc(unit)}${p.share !== undefined ? ' (' + Math.round(p.share * 100) + '%)' : ''}">
+        <div class="ut-bar-name">${esc(p.name)}</div>
+        <div class="ut-bar-track"><div class="ut-bar" style="width:${Math.max(0.5, (p.v / max) * 100)}%;background:${color};opacity:${p.dim ? 0.45 : 1}"></div></div>
+        <div class="ut-bar-v">${fmtVal(p.v, digits)} <span class="dim">${esc(unit)}</span></div>
+        <div class="ut-bar-s dim">${p.share !== undefined ? Math.round(p.share * 100) + '%' : ''}</div>
+      </div>`).join('')}</div>`;
+  },
+
+  renderBreakdown() {
+    const bd = this.data.bd;
+    const el = $('.ut-bd', this.root);
+    if (!bd) return;
+    const cols = [];
+    const es = bd.electric;
+    if (es) {
+      const parts = es.parts.map((p) => ({ name: p.name, v: p.kwh, share: p.share, dim: /other|unlabelled/.test(p.name) }));
+      cols.push(`<div class="ut-bd-col" style="--c:${UCOLOR.electric}">
+        <div class="ut-ident-h">${ICON.electric} ELECTRIC <span class="dim">· ${fmtVal(es.total, 1)} kWh over the ${fmtVal(es.hours, 0)} h of 5-minute data heard</span></div>
+        ${this.bars(parts, UCOLOR.electric, 'kWh', 1)}
+        <div class="dim ut-small">Always on: ${fmtVal(es.always_on_kw * 1000, 0)} W, the quietest the house gets (fridge and freezer on average, standby, network gear).
+          The blower is exact: Home Assistant's run time × its measured step. Big loads are anything ≥ 1 kW above the always-on level for 10 min or more: name them in <b>What happened</b>, and look-alikes get the same name.</div>
+      </div>`);
+    }
+    const g = bd.gas;
+    if (g?.split) {
+      const sp = g.split;
+      const parts = [{ name: 'furnace', v: sp.furnace, share: sp.furnace / sp.total },
+        { name: 'water heater & other', v: sp.other, share: sp.other / sp.total, dim: true }];
+      const m = g.model;
+      cols.push(`<div class="ut-bd-col" style="--c:${UCOLOR.gas}">
+        <div class="ut-ident-h">${ICON.gas} GAS <span class="dim">· ${fmtVal(sp.total, 0)} ft³ over ${fmtVal(sp.hours, 0)} h (${fmtVal(sp.total / sp.hours * 24, 0)} ft³/day)</span></div>
+        ${this.bars(parts, UCOLOR.gas, 'ft³', 0)}
+        <div class="dim ut-small">The furnace burns <b>${fmtVal(m.rate_ft3h, 0)} ft³/h</b> once lit (about ${fmtVal(m.rate_ft3h * 1.037, 0)}k BTU/h at sea-level gas; less at altitude),
+          fitted from ${fmtInt(m.pairs)} pairs of readings, lighting ${m.ignition_s} s after each heat call. It ran ${fmtVal(sp.burn_hours, 1)} h in this window.
+          The steady background is ${fmtVal(m.base_ft3h, 1)} ft³/h (a pilot light is about 0.4–0.8).
+          ${g.events} burn${g.events === 1 ? '' : 's'} the furnace doesn't explain (${fmtVal(g.event_ft3, 0)} ft³) are listed under <b>What happened → GAS</b>.</div>
+      </div>`);
+    } else if (g?.model) {
+      cols.push(`<div class="ut-bd-col" style="--c:${UCOLOR.gas}"><div class="ut-ident-h">${ICON.gas} GAS</div><div class="empty small">Not enough readings in this window yet.</div></div>`);
+    }
+    el.innerHTML = `<div class="ut-bd-grid">${cols.join('') || '<div class="empty small">Needs your meters identified and some hours of meter focus.</div>'}</div>
+      <details class="ut-limits"><summary class="dim">What can't be split, and why</summary><ul class="ut-outliers">
+        <li>Loads under ~150 W (a fridge's compressor, TVs, computers, lights): the electric meter counts 10 Wh, so a 5-minute interval only shows power in 120 W steps. They stay in <i>always on</i> and <i>other</i>.</li>
+        <li>Similar big loads at the same time (oven, dryer element, space heater are all 3–5 kW of plain heating): told apart only by length, on/off pattern and the names you give.</li>
+        <li>Gas energy: meters count cubic feet; BTU and therms need the conversion factor on the gas bill (it changes with altitude).</li>
+        <li>Gaps: any time the radio is busy with something else, the meters go unheard. Totals across a gap are still exact, but events inside it are lost.</li>
+      </ul></details>`;
   },
 
   /* ---------- identification ---------- */
@@ -409,6 +513,10 @@ const view = {
     } else if (b.classList.contains('ut-test-clear')) {
       await post('/api/utility/test', { action: 'clear' });
       this.loadOverview();
+    } else if (b.classList.contains('ut-name-yes')) {
+      this.nameEvent(+b.closest('tr').dataset.i, b.dataset.l);
+    } else if (b.classList.contains('ut-unname')) {
+      this.nameEvent(+b.closest('tr').dataset.i, null);
     } else if (b.classList.contains('ut-unit')) {
       const v = prompt(`How many ${b.dataset.u} is one count of meter #${b.dataset.s}? (now ${b.dataset.v}; empty = default)`, b.dataset.v);
       if (v === null) return;
