@@ -386,7 +386,12 @@ class Utility:
             post = self.store.db.execute(
                 "SELECT epoch, reading FROM meter_reads WHERE serial=? AND epoch>? ORDER BY epoch LIMIT 1",
                 (serial, end)).fetchone()
-        return ([tuple(pre)] if pre else []) + [tuple(r) for r in rows] + ([tuple(post)] if post else [])
+            st = self._last.get(serial)
+            fresh = st and st["pending"]  # the newest unchanged reading: stored only every HEARTBEAT_S
+        out = ([tuple(pre)] if pre else []) + [tuple(r) for r in rows] + ([tuple(post)] if post else [])
+        if fresh and (not out or fresh[0] > out[-1][0]) and (post is None or fresh[0] <= end):
+            out.append(tuple(fresh))
+        return out
 
     def _load_slots(self, serial, start, end) -> dict[float, int]:
         """{slot start epoch: units} for slots starting in [start, end)."""
@@ -441,6 +446,7 @@ class Utility:
         m = self._meta.get(serial) or {}
         scale, _ = self.unit(serial)
         reads = Curve(self._load_reads(serial, start, end))
+        now = time.time()
         slots = self._load_slots(serial, start, end) if m.get("phase") is not None else {}
         ratio = self.slot_ratio(serial) if slots else 1.0
         out = []
@@ -457,6 +463,13 @@ class Utility:
                 d = reads.delta(t, b)  # exact for a total, though it smears usage inside long gaps
                 if d is not None:
                     v, cov = d * scale, max(cov, reads.precise(t, b))
+                elif t < reads.t[-1] < b and now - reads.t[-1] <= PRECISE_GAP_S:
+                    # A span that reaches the present ("today so far"): count up to the latest reading.
+                    d = reads.delta(t, reads.t[-1])
+                    if d is not None:
+                        so_far = min(b, now) - t
+                        v = d * scale
+                        cov = max(cov, reads.precise(t, reads.t[-1]) * (reads.t[-1] - t) / so_far)
             if v is None and slots and cov >= 0.5:
                 v = sum(slots[x] for x in self._slot_range(t, b, m["phase"]) if x in slots) * ratio * scale / cov
             out.append({"t": t, "v": None if v is None else round(v, 4), "cov": round(cov, 2)})
