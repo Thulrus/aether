@@ -965,6 +965,9 @@ class Utility:
                 prof = self._hour_profile_electric(s, start, now)
                 if prof:
                     row.update(prof)
+            hp = row.get("hour_kw") or self._hour_profile(s, start, now, min_hours=12)  # use per hour (kWh/h = kW)
+            if hp:
+                row["hour"] = hp
             if com == "water":
                 lc = self._leak_check(s, now)
                 if lc["verdict"] != "unknown":
@@ -985,6 +988,13 @@ class Utility:
                                            if any(p[h] is not None for p in profs) else None for h in range(24)]
                 bases = [r["base_kw"] for r in rows if r.get("base_kw") is not None]
                 stats["base_kw_median"] = round(statistics.median(bases), 3) if bases else None
+            hours = [r["hour"] for r in rows if r.get("hour")]
+            if len(hours) >= 3:
+                stats["hour_median"] = [round(statistics.median(vs), 3) if len(vs := [p[h] for p in hours if p[h] is not None]) >= 3 else None
+                                        for h in range(24)]
+            dates = sorted({d for r in rows for d in r["daily"]})
+            stats["daily_median"] = {d: round(statistics.median(vs), 2) for d in dates
+                                     if len(vs := [r["daily"][d] for r in rows if d in r["daily"]]) >= 3}
             out["by"][com] = {"stats": stats, "meters": sorted(rows, key=lambda r: r["per_day"]),
                               "outliers": self._outliers(com, rows)}
         out["heating"] = self._heating_slopes(per.get("gas") or [], days_list)
@@ -1005,6 +1015,19 @@ class Utility:
         return {"hour_kw": [round(statistics.mean(h), 3) if h else None for h in by_h],
                 "base_kw": round(percentile(kws, 0.05), 3), "peak_kw": round(max(kws), 2),
                 "slots": len(slots)}
+
+    def _hour_profile(self, serial, start, end, min_hours=24):
+        """Average use per clock hour of the day, from hourly buckets heard precisely (None where unheard)."""
+        t0 = math.ceil(start / 3600) * 3600
+        by_h = [[] for _ in range(24)]
+        n = 0
+        for b in self.series(serial, t0, math.floor(end / 3600) * 3600, 3600):
+            if b["v"] is not None and b["cov"] >= 0.6 and b["v"] >= 0:
+                by_h[datetime.fromtimestamp(b["t"]).hour].append(b["v"])
+                n += 1
+        if n < min_hours:
+            return None
+        return [round(statistics.mean(h), 3) if h else None for h in by_h]
 
     def _outliers(self, com, rows):
         unit = UNITS[com][1]
@@ -1069,7 +1092,104 @@ class Utility:
         bucket = 300 if days <= 1 else 900 if days <= 3 else 3600
         start = math.floor((now - days * 86400) / bucket) * bucket
         scale, unit = self.unit(serial)
-        return {"serial": serial, "commodity": m["commodity"], "unit": unit, "scale": scale, "bucket": bucket,
-                "series": self.series(serial, start, now, bucket), "start": start, "end": now,
-                "types": sorted(m["types"]), "heard": m["heard"], "flags": m["flags"],
-                "intervals": m.get("phase") is not None, "slot_ratio": self.slot_ratio(serial)}
+        com = m["commodity"]
+        series = self.series(serial, start, now, bucket)
+        known = [b for b in series if b["v"] is not None]
+        with self.store.lock:
+            last = self.store.db.execute(
+                "SELECT epoch, reading FROM meter_reads WHERE serial=? ORDER BY epoch DESC LIMIT 1", (serial,)).fetchone()
+        span_h = max(1e-9, (m["last"] - m["first"]) / 3600)
+        out = {"serial": serial, "commodity": com, "unit": unit, "scale": scale, "bucket": bucket,
+               "series": series, "start": start, "end": now,
+               "types": sorted(m["types"]), "heard": m["heard"], "flags": m["flags"],
+               "intervals": m.get("phase") is not None, "slot_ratio": self.slot_ratio(serial),
+               "first": m["first"], "last": m["last"], "per_hour": round(m["heard"] / span_h, 1) if span_h >= 1 else None,
+               "rssi": round(m["rssi_sum"] / m["rssi_n"], 1) if m["rssi_n"] else None, "rssi_max": m["rssi_max"],
+               "register": None if not last else {"t": last[0], "value": round(last[1] * scale, 2)},
+               "coverage": round(sum(b["cov"] for b in series) / len(series), 2) if series else 0,
+               "window_total": round(sum(b["v"] for b in known), 2) if known else None}
+        mine = self.mine()
+        out["mine"] = next((c for c, v in mine.items() if v["serial"] == serial), None)
+        if com in mine and mine[com]["serial"] != serial:   # ours, on the same axis, to compare with
+            out["ours"] = {"serial": mine[com]["serial"], "series": self.series(mine[com]["serial"], start, now, bucket)}
+        out["outdoor"] = self.ha.numeric("outdoor", start, now) if self.ha.config() else []
+        # daily totals over the last two weeks
+        midnight = local_midnight(now)
+        out["daily"] = [{"day": datetime.fromtimestamp(d).strftime("%Y-%m-%d"), "start": d, "v": self.total(serial, d, d + 86400)}
+                        for d in day_starts(max(now - 15 * 86400, local_midnight(m["first"])), midnight)]
+        # its habits: use by hour of day, and what that says
+        wk = now - 7 * 86400
+        hour = self._hour_profile(serial, wk, now, min_hours=12)
+        out["hour"] = hour
+        out["traits"] = self._traits(com, serial, hour, wk, now)
+        # where it sits in the neighbourhood (last 7 days)
+        nb = self.neighborhood(7)
+        g = (nb.get("by") or {}).get(com)
+        if g:
+            rows = g["meters"]
+            row = next((r for r in rows if r["serial"] == serial), None)
+            st = g["stats"]
+            out["hood"] = {
+                "n": st["n"], "median": st["median"], "p25": st["p25"], "p75": st["p75"],
+                "hour_median": st.get("hour_median"), "daily_median": st.get("daily_median") or {},
+                "per_day": row and row["per_day"], "estimated": row and row["estimated"],
+                "pct": row and row["pct"], "z": row and row["z"],
+                "rank": (sorted((r["per_day"] for r in rows), reverse=True).index(row["per_day"]) + 1) if row else None,
+                "why": next((o["why"] for o in g["outliers"] if o["serial"] == serial), []),
+                "base_kw": row and row.get("base_kw"), "base_kw_median": st.get("base_kw_median"),
+                "peak_kw": row and row.get("peak_kw"), "leak_check": row and row.get("leak_check"),
+                "meters": [{"serial": r["serial"], "per_day": r["per_day"], "mine": r["mine"], "estimated": r["estimated"]}
+                           for r in rows]}
+            if out.get("ours"):
+                orow = next((r for r in rows if r["serial"] == out["ours"]["serial"]), None) or {}
+                out["ours"]["daily"], out["ours"]["hour"] = orow.get("daily") or {}, orow.get("hour")
+            heat = nb.get("heating") or {}
+            if com == "gas" and heat.get("ready"):
+                hm = heat["meters"]
+                hr = next((x for x in hm if x["serial"] == serial), None)
+                if hr:
+                    out["hood"]["heating"] = {**hr, "rank": hm.index(hr) + 1, "n": len(hm),
+                                              "median": statistics.median(x["ft3_per_hdd"] for x in hm)}
+        return out
+
+    def _traits(self, com, serial, hour, start, end) -> list[dict]:
+        """A few plain facts about a meter's habits, from its last week: no guesses about what was used."""
+        out = []
+        hours = [b for b in self.series(serial, math.ceil(start / 3600) * 3600, math.floor(end / 3600) * 3600, 3600)
+                 if b["v"] is not None and b["cov"] >= 0.6]
+        if len(hours) < 12:
+            return out
+        vals = [max(0.0, b["v"]) for b in hours]
+        total = sum(vals)
+        _, unit = UNITS.get(com, (1, "units"))
+        rate_unit = "kW" if com == "electric" else unit + "/h"
+        idle = sum(1 for v in vals if v <= 0)
+        out.append({"k": "idle hours", "v": f"{100 * idle / len(vals):.0f}%",
+                    "help": f"Share of the {len(vals)} hours heard in the last week with no use at all"})
+        peak = max(hours, key=lambda b: b["v"])
+        out.append({"k": "biggest hour", "v": f"{peak['v']:,.1f} {rate_unit}", "t": peak["t"],
+                    "help": "The hour with the most use in the last week"})
+        if hour and any(v for v in hour if v):
+            busiest = max(range(24), key=lambda h: hour[h] or 0)
+            out.append({"k": "busiest time of day", "v": f"{busiest:02d}:00–{(busiest + 1) % 24:02d}:00",
+                        "help": "The hour of the day with the highest average use"})
+            known = [hour[h] for h in range(24) if hour[h] is not None]
+            night = [hour[h] for h in range(0, 5) if hour[h] is not None]
+            if total > 0 and len(known) >= 20 and night:
+                share = statistics.mean(night) * 5 / max(1e-9, statistics.mean(known) * 24)
+                out.append({"k": "overnight share", "v": f"{100 * share:.0f}%",
+                            "help": "Share of a typical day's use between midnight and 05:00 (21% if use were flat)"})
+        if com == "electric" and total > 0:
+            avg = total / len(vals)
+            out.append({"k": "average power", "v": f"{avg:.2f} kW"})
+            if peak["v"] > 0:
+                out.append({"k": "load factor", "v": f"{100 * avg / peak['v']:.0f}%",
+                            "help": "Average ÷ biggest hour: high means steady use, low means peaky"})
+        if com == "water":
+            lc = self._leak_check(serial, end)
+            if lc["verdict"] != "unknown":
+                out.append({"k": "leak check (24 h)", "v": "no leak" if lc["verdict"] == "ok" else "never stopped",
+                            "warn": lc["verdict"] != "ok",
+                            "help": f"{lc['quiet_hours']} of {lc['hours']} hours had no flow" if lc["verdict"] == "ok"
+                            else f"Water ran in all {lc['hours']} hours heard (lowest {lc['min_hour']:.1f} gal)"})
+        return out

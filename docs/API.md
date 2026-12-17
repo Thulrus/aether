@@ -69,10 +69,19 @@ Roam mode drives missions automatically; a manual mission start while roaming st
   heat: [[on, off]], outdoor: [[t, °F]], daily: [{day, start, electric, gas, water, furnace_h, cycles, outdoor_f, hdd}]}`.
   `v` is in natural units (kWh, ft³, gal) per bucket, null where unknown; `cov` is the share of the bucket heard precisely.
   `Event` = `{kind: electric|water|furnace, start, end, minutes, amount, unit, rate?, rate_unit?, guess}`.
-- `GET /api/utility/neighborhood?days=7` → `{by: {commodity: {stats: {n, median, p25, p75, unit, hour_kw_median?, base_kw_median?},
-  meters: [{serial, per_day, days, estimated, mine, z, pct, daily: {date: v}, hour_kw?, base_kw?, leak_check?}], outliers: [{serial, mine, why: [str]}]}},
-  heating: {ready, reason?, meters: [{serial, mine, ft3_per_hdd, base_ft3_day, days}]}}`
-- `GET /api/utility/meter/{serial}?days=1` → `{serial, commodity, unit, scale, bucket, series, types, heard, flags, intervals, slot_ratio}`
+- `GET /api/utility/neighborhood?days=7` → `{by: {commodity: {stats: {n, median, p25, p75, unit, hour_kw_median?, base_kw_median?, hour_median?, daily_median},
+  meters: [{serial, per_day, days, estimated, mine, z, pct, daily: {date: v}, hour?, hour_kw?, base_kw?, leak_check?}], outliers: [{serial, mine, why: [str]}]}},
+  heating: {ready, reason?, meters: [{serial, mine, ft3_per_hdd, base_ft3_day, days}]}}`.
+  `hour` = 24 averages of use per clock hour (kWh/h = kW, ft³/h, gal/h; null where unheard); `hour_median` = their median per hour (≥ 3 meters);
+  `daily_median` = `{date: median of the meters' whole-day totals}` (≥ 3 meters).
+- `GET /api/utility/meter/{serial}?days=1` (any meter heard; 404 if not) → `{serial, commodity, unit, scale, bucket, start, end, series, types, heard, flags,
+  intervals, slot_ratio, first, last, per_hour, rssi, rssi_max, register: {t, value} | null, coverage, window_total, mine: commodity | null,
+  ours?: {serial, series, daily, hour}, outdoor: [[t, °F]], daily: [{day, start, v}], hour, traits: [{k, v, help?, t?, warn?}], hood?}`.
+  `ours` is this house's meter of the same commodity (absent when this one is ours); `register` the meter's odometer in natural units;
+  `coverage` the mean share of the window heard precisely; `daily` whole-day totals for up to 14 days; `hour` its 7-day hour profile;
+  `traits` plain facts about its last week (idle hours, biggest hour, busiest time, overnight share, load factor, leak check), no guesses.
+  `hood` (last 7 days) = `{n, median, p25, p75, hour_median, daily_median, per_day, estimated, pct, z, rank (1 = biggest), why: [str],
+  base_kw, base_kw_median, peak_kw, leak_check, heating?: {ft3_per_hdd, base_ft3_day, days, rank, n, median}, meters: [{serial, per_day, mine, estimated}]}`.
 - `POST /api/utility/test` body `{action: start|stop|clear, commodity?, note?}` → `{tests: [TapTest]}`;
   `TapTest` = `{id, commodity, start, end, ranked: [{serial, used, expected, excess, cov}], pending, winner?}`
 - `GET /api/utility/breakdown?days=7` → `{days, start, end, electric: {total, hours, always_on_kw, parts: [{name, kwh, share}]}, gas: {model, split, events, event_ft3},

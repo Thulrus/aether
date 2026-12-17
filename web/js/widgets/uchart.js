@@ -236,22 +236,27 @@ export function strip(el, opts) {
   const tip = document.createElement('div');
   tip.className = 'uc-tip hidden';
   el.appendChild(tip);
-  const others = rows.filter((r) => !r.mine), mine = rows.filter((r) => r.mine);
-  for (const r of [...others, ...mine]) {
-    const jitter = r.mine ? 0 : ((r.serial * 2654435761) % 1000) / 1000 * 12 - 6;
+  const others = rows.filter((r) => !r.mine && r.serial !== opts.focus), top = rows.filter((r) => r.mine || r.serial === opts.focus);
+  for (const r of [...others, ...top]) {
+    const ringed = r.mine || r.serial === opts.focus;
+    const jitter = ringed ? 0 : ((r.serial * 2654435761) % 1000) / 1000 * 12 - 6;
     const x = X(r.value), yy = cy + jitter;
-    const g = svgEl('g', {}, svg);
-    if (r.mine) {
-      svgEl('circle', { cx: x, cy: yy, r: 8, fill: 'none', stroke: '#e4fff6', 'stroke-width': 2 }, g);
-      const lt = svgEl('text', { x, y: yy - 13, 'text-anchor': 'middle', fill: '#e4fff6', 'font-size': 10, 'font-weight': 700 }, g);
-      lt.textContent = 'YOU';
+    const g = svgEl('g', { class: opts.onClick ? 'uc-click' : '' }, svg);
+    if (ringed) {
+      const lbl = r.serial === opts.focus ? (r.mine ? 'YOU' : '#' + r.serial) : 'YOU';
+      const ink = r.serial === opts.focus ? '#e4fff6' : (opts.focus ? INK2 : '#e4fff6');
+      svgEl('circle', { cx: x, cy: yy, r: 8, fill: 'none', stroke: ink, 'stroke-width': 2 }, g);
+      const anchor = x < 40 ? 'start' : x > W - 40 ? 'end' : 'middle';
+      const lt = svgEl('text', { x, y: yy - 13, 'text-anchor': anchor, fill: ink, 'font-size': 10, 'font-weight': 700 }, g);
+      lt.textContent = lbl;
     }
     svgEl('circle', { cx: x, cy: yy, r: r.mine ? 5 : 4, fill: opts.color, 'fill-opacity': r.mine ? 1 : 0.75,
       stroke: '#070c10', 'stroke-width': 2 }, g);
     const hitc = svgEl('circle', { cx: x, cy: yy, r: 9, fill: 'transparent' }, g);
     hitc.addEventListener('mouseenter', () => {
       tip.innerHTML = `<div class="uc-tip-h">${r.mine ? 'Your meter' : 'Meter'} #${esc(r.serial)}</div>
-        <div class="uc-tip-row"><b>${fmtVal(r.value)}</b><span class="dim">${esc(opts.unit)}/day${r.estimated ? ' (estimated from a partial span)' : ''}</span></div>`;
+        <div class="uc-tip-row"><b>${fmtVal(r.value)}</b><span class="dim">${esc(opts.unit)}/day${r.estimated ? ' (estimated from a partial span)' : ''}</span></div>
+        ${opts.onClick ? '<div class="dim">click for its history</div>' : ''}`;
       tip.classList.remove('hidden');
       tip.style.left = Math.min(W - tip.offsetWidth - 4, Math.max(0, x - tip.offsetWidth / 2)) + 'px';
       tip.style.top = (yy + 14) + 'px';
@@ -261,13 +266,18 @@ export function strip(el, opts) {
   }
 }
 
-/** Hour-of-day profile: two lines (ours, neighbourhood median), named at their right ends. */
-export function profile(el, { ours, median, color, unit = 'kW' }) {
+/**
+ * Hour-of-day profile: lines named at their right ends.
+ * Either {ours, median, color} (you vs the neighbourhood) or {lines: [{v: [24], color, name, dash?}]}.
+ */
+export function profile(el, { ours, median, color, unit = 'kW', lines }) {
   el.innerHTML = '';
   el.classList.add('uc');
+  lines = (lines || [{ v: median, color: UCOLOR.neutral, dash: '4 3', name: 'neighbourhood' }, { v: ours, color, name: 'you' }])
+    .filter((l) => l.v && l.v.some((x) => Number.isFinite(x)));
   const W = Math.max(300, el.clientWidth || 600), H = 150;
   const padL = 40, padR = 96, padT = 20, padB = 22;
-  const all = [...(ours || []), ...(median || [])].filter((v) => Number.isFinite(v));
+  const all = lines.flatMap((l) => l.v).filter((v) => Number.isFinite(v));
   if (!all.length) { el.innerHTML = '<div class="empty small">Not enough 5-minute data yet.</div>'; return; }
   const vmax = niceMax(Math.max(...all) * 1.05);
   const X = (h) => padL + ((h + 0.5) / 24) * (W - padL - padR);
@@ -287,23 +297,22 @@ export function profile(el, { ours, median, color, unit = 'kW' }) {
   const ends = [];
   const line = (arr, stroke, dash, name) => {
     if (!arr) return;
-    let d = '', last = null;
+    let d = '', last = null, gap = true;
     arr.forEach((v, h) => {
-      if (!Number.isFinite(v)) return;
-      d += (d ? 'L' : 'M') + X(h).toFixed(1) + ',' + Y(v).toFixed(1);
+      if (!Number.isFinite(v)) { gap = true; return; }   // break the line at hours never heard
+      d += (gap ? 'M' : 'L') + X(h).toFixed(1) + ',' + Y(v).toFixed(1);
+      gap = false;
       last = [h, v];
     });
     if (!d) return;
     svgEl('path', { d, fill: 'none', stroke, 'stroke-width': 2, 'stroke-dasharray': dash || '' }, svg);
     if (last) ends.push({ x: X(last[0]) + 8, y: Y(last[1]) + 3, name });
   };
-  line(median, UCOLOR.neutral, '4 3', 'neighbourhood');
-  line(ours, color, '', 'you');
-  if (ends.length === 2 && Math.abs(ends[0].y - ends[1].y) < 12) {   // keep the two end labels apart
-    const [hi, lo] = ends[0].y <= ends[1].y ? ends : [ends[1], ends[0]];
-    const mid = (hi.y + lo.y) / 2;
-    hi.y = mid - 6; lo.y = mid + 6;
-  }
+  for (const l of lines) line(l.v, l.color, l.dash, l.name);
+  ends.sort((a, b) => a.y - b.y);   // keep the end labels apart
+  for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 12) ends[i].y = ends[i - 1].y + 12;
+  const over = ends.length ? ends[ends.length - 1].y - (H - padB) : 0;   // pushed below the plot: lift them all
+  if (over > 0) for (const e of ends) e.y -= over;
   for (const e of ends) {
     const t = svgEl('text', { x: e.x, y: e.y, fill: INK, 'font-size': 10 }, svg);
     t.textContent = e.name;
@@ -318,13 +327,80 @@ export function profile(el, { ours, median, color, unit = 'kW' }) {
   hit.addEventListener('mousemove', (ev) => {
     const r = svg.getBoundingClientRect();
     const h = Math.max(0, Math.min(23, Math.floor(((ev.clientX - r.left - padL) / (W - padL - padR)) * 24)));
-    tip.innerHTML = `<div class="uc-tip-h">${String(h).padStart(2, '0')}:00–${String(h).padStart(2, '0')}:59</div>
-      <div class="uc-tip-row"><span class="uc-sw" style="background:${color}"></span>you<b>${fmtVal(ours?.[h])}</b><span class="dim">${unit}</span></div>
-      <div class="uc-tip-row"><span class="uc-sw" style="background:${UCOLOR.neutral}"></span>median<b>${fmtVal(median?.[h])}</b><span class="dim">${unit}</span></div>`;
+    tip.innerHTML = `<div class="uc-tip-h">${String(h).padStart(2, '0')}:00–${String(h).padStart(2, '0')}:59</div>` +
+      lines.map((l) => `<div class="uc-tip-row"><span class="uc-sw" style="background:${l.color}"></span>${esc(l.name)}<b>${fmtVal(l.v[h])}</b><span class="dim">${esc(unit)}</span></div>`).join('');
     tip.classList.remove('hidden');
     const x = X(h);
     tip.style.left = (x + 12 + tip.offsetWidth > W ? x - tip.offsetWidth - 12 : x + 12) + 'px';
     tip.style.top = '6px';
   });
   hit.addEventListener('mouseleave', () => tip.classList.add('hidden'));
+}
+
+/**
+ * Day-by-day bars for one meter, with the neighbourhood median as a dashed tick and ours as a dot.
+ * opts: {rows: [{t, v, median?, ours?}], unit, color, digits}. A day the radio missed is left empty.
+ */
+export function daily(el, { rows, unit, color, digits }) {
+  el.innerHTML = '';
+  el.classList.add('uc');
+  if (!rows.some((r) => Number.isFinite(r.v))) { el.innerHTML = '<div class="empty small">No whole day heard yet: it needs a day of meter focus.</div>'; return; }
+  const W = Math.max(300, el.clientWidth || 600), H = 130;
+  const padL = 40, padR = 10, padT = 12, padB = 22;
+  const vmax = niceMax(Math.max(...rows.flatMap((r) => [r.v, r.median, r.ours]).filter((v) => Number.isFinite(v))) * 1.08);
+  const n = rows.length, cw = (W - padL - padR) / n;
+  const Y = (v) => H - padB - (v / vmax) * (H - padT - padB);
+  const svg = svgEl('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Use per day' });
+  el.appendChild(svg);
+  for (const f of [0, 0.5, 1]) {
+    const gy = Y(vmax * f);
+    svgEl('line', { x1: padL, x2: W - padR, y1: gy, y2: gy, stroke: GRID }, svg);
+    const t = svgEl('text', { x: padL - 6, y: gy + 3, 'text-anchor': 'end', fill: INK2, 'font-size': 10 }, svg);
+    t.textContent = fmtVal(vmax * f, 0);
+  }
+  const tip = document.createElement('div');
+  tip.className = 'uc-tip hidden';
+  el.appendChild(tip);
+  const every = Math.ceil(n / Math.max(1, Math.floor((W - padL) / 60)));
+  rows.forEach((r, i) => {
+    const x = padL + i * cw, bw = Math.max(2, cw - Math.min(8, cw * 0.3));
+    const bx = x + (cw - bw) / 2;
+    if (Number.isFinite(r.v) && r.v > 0) {
+      const yy = Y(r.v), rr = Math.min(3, bw / 2, H - padB - yy);
+      svgEl('path', { d: `M${bx},${H - padB}V${yy + rr}Q${bx},${yy} ${bx + rr},${yy}H${bx + bw - rr}Q${bx + bw},${yy} ${bx + bw},${yy + rr}V${H - padB}Z`, fill: color }, svg);
+    } else if (!Number.isFinite(r.v)) {
+      const t = svgEl('text', { x: x + cw / 2, y: H - padB - 4, 'text-anchor': 'middle', fill: INK2, 'font-size': 9 }, svg);
+      t.textContent = '—';
+    }
+    if (Number.isFinite(r.median)) {
+      svgEl('line', { x1: bx - 2, x2: bx + bw + 2, y1: Y(r.median), y2: Y(r.median), stroke: INK, 'stroke-width': 1.5, 'stroke-dasharray': '3 2' }, svg);
+    }
+    if (Number.isFinite(r.ours)) svgEl('circle', { cx: x + cw / 2, cy: Y(r.ours), r: 3.5, fill: '#e4fff6', stroke: '#070c10', 'stroke-width': 1.5 }, svg);
+    if (i % every === 0) {
+      const t = svgEl('text', { x: x + cw / 2, y: H - 6, 'text-anchor': 'middle', fill: INK2, 'font-size': 10 }, svg);
+      t.textContent = new Date(r.t * 1000).toLocaleDateString([], { weekday: 'short', day: 'numeric' });
+    }
+    const hit = svgEl('rect', { x, y: 0, width: cw, height: H, fill: 'transparent' }, svg);
+    hit.addEventListener('mouseenter', () => {
+      tip.innerHTML = `<div class="uc-tip-h">${esc(new Date(r.t * 1000).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }))}</div>
+        <div class="uc-tip-row"><span class="uc-sw" style="background:${color}"></span>this meter<b>${Number.isFinite(r.v) ? fmtVal(r.v, digits) : 'not heard all day'}</b><span class="dim">${esc(unit)}</span></div>
+        ${Number.isFinite(r.median) ? `<div class="uc-tip-row"><span class="uc-sw" style="background:${INK}"></span>neighbourhood median<b>${fmtVal(r.median, digits)}</b><span class="dim">${esc(unit)}</span></div>` : ''}
+        ${Number.isFinite(r.ours) ? `<div class="uc-tip-row"><span class="uc-sw" style="background:#e4fff6"></span>yours<b>${fmtVal(r.ours, digits)}</b><span class="dim">${esc(unit)}</span></div>` : ''}`;
+      tip.classList.remove('hidden');
+      const cx = x + cw / 2;
+      tip.style.left = (cx + 12 + tip.offsetWidth > W ? cx - tip.offsetWidth - 12 : cx + 12) + 'px';
+      tip.style.top = '4px';
+    });
+    hit.addEventListener('mouseleave', () => tip.classList.add('hidden'));
+  });
+}
+
+/** A tiny inline bar sparkline (an SVG string) of daily values; null days are a faint stub. */
+export function spark(vals, color, w = 84, h = 18) {
+  const nums = vals.filter((v) => Number.isFinite(v));
+  if (!nums.length) return '';
+  const max = Math.max(...nums, 1e-9), n = vals.length, bw = w / n;
+  return `<svg class="uc-spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">${vals.map((v, i) => Number.isFinite(v)
+    ? `<rect x="${(i * bw + 0.5).toFixed(1)}" y="${(h - Math.max(1, (v / max) * h)).toFixed(1)}" width="${Math.max(1, bw - 1).toFixed(1)}" height="${Math.max(1, (v / max) * h).toFixed(1)}" fill="${color}"/>`
+    : `<rect x="${(i * bw + 0.5).toFixed(1)}" y="${h - 1}" width="${Math.max(1, bw - 1).toFixed(1)}" height="1" fill="${INK2}"/>`).join('')}</svg>`;
 }

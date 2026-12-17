@@ -5,12 +5,15 @@ import { get, patch, post, roamFocus } from '../api.js';
 import { state } from '../store.js';
 import { on } from '../bus.js';
 import { toast } from '../widgets/toast.js';
-import { timeline, strip, profile, UCOLOR, fmtVal, fmtWhen } from '../widgets/uchart.js';
+import { timeline, strip, profile, daily, spark, UCOLOR, fmtVal, fmtWhen } from '../widgets/uchart.js';
 
 const COMS = ['electric', 'gas', 'water'];
 const NAME = { electric: 'Electric', gas: 'Gas', water: 'Water' };
 const ICON = { electric: 'ϟ', gas: '🔥', water: '💧' };
 const DAY_UNIT = { electric: 'kWh', gas: 'ft³', water: 'gal' };
+const RATE_UNIT = { electric: 'kW', gas: 'ft³/h', water: 'gal/h' };
+// a meter serial that opens its history
+const mlink = (serial, text) => `<button class="ut-mlink" data-s="${serial}" title="Open meter #${serial}: its history and how it compares">${text ?? '#' + serial}</button>`;
 const money = (v) => (v === null || v === undefined || !Number.isFinite(v)) ? '—'
   : '$' + v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const PRICE_FIELDS = [   // the user's rates, from their bills (stored server-side)
@@ -79,11 +82,31 @@ const view = {
     this.bindSeg('.ut-bd-range', (b) => { this.bdDays = +b.dataset.d; this.loadBreakdown(); });
     root.addEventListener('change', (e) => this.onChange(e));
     root.addEventListener('click', (e) => this.onClick(e));
+    root.addEventListener('toggle', (e) => {   // keep the ranked lists open across refreshes
+      if (e.target.matches?.('.ut-hood-list')) (this.hoodOpen ||= {})[e.target.dataset.c] = e.target.open;
+    }, true);
+    this.modal = document.createElement('div');
+    this.modal.className = 'modal-back ut-md-back hidden';
+    this.modal.innerHTML = `<div class="modal ut-md" role="dialog" aria-modal="true">
+      <div class="modal-head"><span class="ut-md-title"></span><span class="grow"></span>
+        <span class="seg seg-xs ut-md-range">${[1, 3, 7, 14].map((d) => `<button data-d="${d}">${d === 1 ? '24 H' : d + ' DAYS'}</button>`).join('')}</span>
+        <button class="icon-btn ut-md-close" title="Close (Esc)">✕</button></div>
+      <div class="modal-body ut-md-body"></div></div>`;
+    document.body.appendChild(this.modal);
+    this.modal.addEventListener('click', (e) => {
+      if (e.target === this.modal || e.target.closest('.ut-md-close')) return this.closeMeter();
+      const r = e.target.closest('.ut-md-range button');
+      if (r) { this.mdDays = +r.dataset.d; this.loadMeter(); return; }
+      const l = e.target.closest('.ut-mlink');
+      if (l) this.openMeter(+l.dataset.s);
+      else this.onClick(e);
+    });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.md) this.closeMeter(); });
     let rz = null;
     window.addEventListener('resize', () => {
       if (!this.visible) return;
       clearTimeout(rz);
-      rz = setTimeout(() => { this.renderHome(); this.renderHood(); this.renderBreakdown(); }, 200);
+      rz = setTimeout(() => { this.renderHome(); this.renderHood(); this.renderBreakdown(); if (this.md) this.renderMeter(); }, 200);
     });
     on('status', () => { if (this.visible) this.renderStatus(); });
   },
@@ -106,10 +129,11 @@ const view = {
   hide() {
     this.visible = false;
     clearInterval(this.timer);
+    this.closeMeter();
   },
 
   async loadAll() {
-    await Promise.all([this.loadOverview(), this.loadHome(), this.loadHood(), this.loadBreakdown()]);
+    await Promise.all([this.loadOverview(), this.loadHome(), this.loadHood(), this.loadBreakdown(), this.md ? this.loadMeter() : null]);
   },
   async loadOverview() {
     try { this.data.ov = await get('/api/utility', { quiet: true }); } catch { return; }
@@ -231,7 +255,7 @@ const view = {
     }
     if (m.flags?.leaknow) extra.push('<span class="amber">⚠ meter reports a leak now</span>');
     return `<div class="ut-tile" style="--c:${UCOLOR[c]}">
-      <div class="ut-tile-h">${ICON[c]} ${NAME[c].toUpperCase()} <span class="dim">#${m.serial}${m.confirmed ? '' : ' · auto-matched'}</span></div>
+      <div class="ut-tile-h">${ICON[c]} ${NAME[c].toUpperCase()} <span class="dim">${mlink(m.serial)}${m.confirmed ? '' : ' · auto-matched'}</span></div>
       <div class="ut-tile-row">
         <div><div class="ut-big">${part(m.today)}${v(m.today)}</div><div class="tile-l">TODAY ${u.toUpperCase()}</div></div>
         <div><div class="ut-mid">${part(m.yesterday)}${v(m.yesterday)}</div><div class="tile-l">YESTERDAY</div></div>
@@ -451,7 +475,7 @@ const view = {
     };
     const rows = list.slice(0, 5).map((x) => {
       const isMine = mine?.serial === x.serial;
-      return `<tr class="${isMine ? 'sel' : ''}"><td>#${x.serial}</td><td class="num">${fmtVal(x.score, x.metric === 't' ? 1 : 2)}</td><td class="dim">${esc(extra(x))}</td>
+      return `<tr class="${isMine ? 'sel' : ''}"><td>${mlink(x.serial)}</td><td class="num">${fmtVal(x.score, x.metric === 't' ? 1 : 2)}</td><td class="dim">${esc(extra(x))}</td>
         <td>${isMine && mine.confirmed ? '<span class="ok">✓ yours</span>' :
           `<button class="btn btn-xs ut-mine" data-c="${c}" data-s="${x.serial}">${isMine ? 'CONFIRM' : 'MINE'}</button>`}</td></tr>`;
     }).join('');
@@ -483,7 +507,7 @@ const view = {
       html += `<div class="ut-test-res"><div><b>${esc(NAME[t.commodity])}</b> test ${esc(fmtWhen(t.start))}${t.end ? ' – ' + esc(fmtWhen(t.end, false)) : ''}
         ${t.pending ? '<span class="amber">· waiting for the meters to report…</span>' : t.winner ? `<span class="ok">· meter #${t.winner} jumped</span>` : '<span class="dim">· no clear winner</span>'}</div>
         ${t.ranked.length ? `<table class="grid-table"><thead><tr><th>METER</th><th class="num">USED</th><th class="num">USUAL</th><th class="num">EXTRA</th><th></th></tr></thead><tbody>` +
-          t.ranked.slice(0, 4).map((r) => `<tr><td>#${r.serial}</td><td class="num">${fmtVal(r.used)} ${unit}</td><td class="num">${fmtVal(r.expected)}</td><td class="num">${fmtVal(r.excess)}</td>
+          t.ranked.slice(0, 4).map((r) => `<tr><td>${mlink(r.serial)}</td><td class="num">${fmtVal(r.used)} ${unit}</td><td class="num">${fmtVal(r.expected)}</td><td class="num">${fmtVal(r.excess)}</td>
           <td>${!t.pending && t.winner === r.serial ? `<button class="btn btn-xs ut-mine" data-c="${t.commodity}" data-s="${r.serial}">MINE</button>` : ''}</td></tr>`).join('') + '</tbody></table>' : ''}
       </div>`;
     }
@@ -508,16 +532,17 @@ const view = {
         ${mine ? `<div class="ut-hood-you">You: <b>${fmtVal(mine.per_day, 0)} ${esc(st.unit)}/day</b>${mine.estimated ? ' (estimated)' : ''}, more than ${fmtVal(mine.pct, 0)}% of the neighbourhood: <b>${verdict}</b>.
           ${c === 'electric' && mine.base_kw !== undefined && st.base_kw_median ? ` Always-on load ${fmtVal(mine.base_kw, 2)} kW vs a typical ${fmtVal(st.base_kw_median, 2)} kW.` : ''}</div>` : ''}
         <div class="ut-strip" data-c="${c}"></div>
-        ${c === 'electric' && st.hour_kw_median ? `<div class="ut-sub">BY HOUR OF DAY <span class="dim">· average power</span></div><div class="ut-profile"></div>` : ''}
+        ${st.hour_median ? `<div class="ut-sub">BY HOUR OF DAY <span class="dim">· ${c === 'electric' ? 'average power' : 'average use per hour'}${mine?.hour ? ', yours against the typical meter' : ', the typical meter'}</span></div><div class="ut-profile" data-c="${c}"></div>` : ''}
         ${g.outliers.length ? `<div class="ut-sub">STANDS OUT</div><ul class="ut-outliers">${g.outliers.slice(0, 8).map((o) =>
-          `<li>${o.mine ? '<b>Your meter</b>' : 'Meter #' + o.serial}: ${o.why.map(esc).join('; ')}</li>`).join('')}</ul>` : ''}
+          `<li>${o.mine ? mlink(o.serial, '<b>Your meter</b>') : 'Meter ' + mlink(o.serial)}: ${o.why.map(esc).join('; ')}</li>`).join('')}</ul>` : ''}
+        ${this.hoodList(c, g)}
       </div>`);
     }
     const heat = nb.heating;
     if (heat) {
       parts.push(`<div class="ut-hood-sec" style="--c:${UCOLOR.gas}"><div class="ut-hood-h">🔥 HEATING EFFICIENCY <span class="dim">· gas burned per heating degree-day (65 °F base, outdoor temperature from Home Assistant)</span></div>
         ${heat.ready ? `<table class="grid-table"><thead><tr><th>METER</th><th class="num">ft³ PER DEGREE-DAY</th><th class="num">BASE ft³/DAY</th><th class="num">DAYS</th></tr></thead><tbody>${
-          heat.meters.map((m) => `<tr class="${m.mine ? 'sel' : ''}"><td>${m.mine ? 'You' : '#' + m.serial}</td><td class="num">${fmtVal(m.ft3_per_hdd, 1)}</td><td class="num">${fmtVal(m.base_ft3_day, 0)}</td><td class="num">${m.days}</td></tr>`).join('')}</tbody></table>
+          heat.meters.map((m) => `<tr class="${m.mine ? 'sel' : ''}"><td>${mlink(m.serial, m.mine ? 'You' : null)}</td><td class="num">${fmtVal(m.ft3_per_hdd, 1)}</td><td class="num">${fmtVal(m.base_ft3_day, 0)}</td><td class="num">${m.days}</td></tr>`).join('')}</tbody></table>
           <div class="dim ut-small">Lower is a tighter or smaller house (or a cooler thermostat). The base is gas not used for heating: water heater, stove, dryer.</div>`
           : `<div class="empty small">${esc(heat.reason || '')}</div>`}</div>`);
     }
@@ -525,13 +550,135 @@ const view = {
     for (const s of $$('.ut-strip', el)) {
       const c = s.dataset.c, g = nb.by[c];
       strip(s, { rows: g.meters.map((m) => ({ serial: m.serial, value: m.per_day, mine: m.mine, estimated: m.estimated })),
-        unit: g.stats.unit, color: UCOLOR[c], median: g.stats.median, label: `${NAME[c]} use per day, one dot per meter` });
+        unit: g.stats.unit, color: UCOLOR[c], median: g.stats.median, label: `${NAME[c]} use per day, one dot per meter`,
+        onClick: (r) => this.openMeter(r.serial) });
     }
-    const pe = $('.ut-profile', el);
-    if (pe) {
-      const g = nb.by.electric;
+    for (const pe of $$('.ut-profile', el)) {
+      const c = pe.dataset.c, g = nb.by[c];
       const mine = g.meters.find((m) => m.mine);
-      profile(pe, { ours: mine?.hour_kw, median: g.stats.hour_kw_median, color: UCOLOR.electric });
+      profile(pe, { ours: mine?.hour, median: g.stats.hour_median, color: UCOLOR[c], unit: RATE_UNIT[c] });
+    }
+  },
+
+  // every meter of one commodity, ranked, with its days: click one for its history
+  hoodList(c, g) {
+    const dates = Object.keys(g.stats.daily_median || {}).sort();
+    const med = g.stats.median;
+    const rows = [...g.meters].sort((a, b) => b.per_day - a.per_day);
+    return `<details class="ut-limits ut-hood-list" ${this.hoodOpen?.[c] ? 'open' : ''} data-c="${c}"><summary class="dim">All ${rows.length} ${NAME[c].toLowerCase()} meters, ranked</summary>
+      <table class="grid-table"><thead><tr><th class="num">#</th><th>METER</th><th class="num">${esc(g.stats.unit)}/DAY</th><th class="num">× MEDIAN</th>${dates.length ? `<th>DAYS (${dates.length})</th>` : ''}<th>NOTES</th></tr></thead><tbody>${
+      rows.map((m, i) => {
+        const why = (g.outliers.find((o) => o.serial === m.serial)?.why || []);
+        const notes = [m.estimated ? 'estimated' : '', m.flags?.leaknow ? '<span class="amber">leak now</span>' : '', why.length ? `<span class="amber" title="${esc(why.join('; '))}">stands out</span>` : '']
+          .filter(Boolean).join(' · ');
+        return `<tr class="${m.mine ? 'sel' : ''}"><td class="num dim">${i + 1}</td><td>${mlink(m.serial)}${m.mine ? ' <span class="ok">· yours</span>' : ''}</td>
+          <td class="num">${fmtVal(m.per_day, c === 'electric' ? 1 : 0)}</td><td class="num">${med > 0 ? fmtVal(m.per_day / med, 2) : '—'}</td>
+          ${dates.length ? `<td>${spark(dates.map((d) => m.daily[d] ?? null), UCOLOR[c])}</td>` : ''}<td class="dim">${notes}</td></tr>`;
+      }).join('')}</tbody></table></details>`;
+  },
+
+  /* ---------- one meter ---------- */
+
+  openMeter(serial) {
+    if (!serial) return;
+    this.md = { serial, data: null };
+    this.mdDays = this.mdDays || 3;
+    this.modal.classList.remove('hidden');
+    $('.ut-md-title', this.modal).textContent = `METER #${serial}`;
+    $('.ut-md-body', this.modal).innerHTML = '<div class="empty small">Loading…</div>';
+    this.loadMeter();
+  },
+  closeMeter() {
+    this.md = null;
+    this.modal?.classList.add('hidden');
+  },
+  async loadMeter() {
+    const md = this.md;
+    if (!md) return;
+    $$('.ut-md-range button', this.modal).forEach((b) => b.classList.toggle('on', +b.dataset.d === this.mdDays));
+    let d;
+    try { d = await get(`/api/utility/meter/${md.serial}?days=${this.mdDays}`, { quiet: true }); } catch {
+      $('.ut-md-body', this.modal).innerHTML = '<div class="empty small">That meter has not been heard.</div>';
+      return;
+    }
+    if (this.md !== md) return;   // closed or switched meanwhile
+    md.data = d;
+    this.renderMeter();
+  },
+
+  renderMeter() {
+    const d = this.md?.data;
+    if (!d) return;
+    const c = d.commodity;
+    const col = UCOLOR[c] || UCOLOR.neutral;
+    const u = DAY_UNIT[c] || d.unit;
+    const hood = d.hood;
+    const ourSerial = d.ours?.serial;
+    $('.ut-md-title', this.modal).innerHTML = `<span style="color:${col}">${ICON[c] || '?'}</span> ${esc((NAME[c] || 'Unknown').toUpperCase())} METER #${d.serial}${d.mine ? ' <span class="ok">· yours</span>' : ''}`;
+    const stat = (k, v, help) => `<div class="ut-md-stat" ${help ? `title="${esc(help)}"` : ''}><div class="ut-mid">${v}</div><div class="tile-l">${esc(k)}</div></div>`;
+    const verdict = (pct) => pct >= 90 ? 'one of the biggest users' : pct >= 75 ? 'more than most' : pct <= 10 ? 'one of the smallest users' : pct <= 25 ? 'less than most' : 'about typical';
+    const stats = [];
+    if (hood?.per_day !== null && hood?.per_day !== undefined) {
+      stats.push(stat('PER DAY (7 D)', `${hood.estimated ? '~' : ''}${fmtVal(hood.per_day, c === 'electric' ? 1 : 0)} <span class="dim">${esc(u)}</span>`, hood.estimated ? 'Estimated from its first and last readings: no whole day was heard' : 'Average over the whole days heard'));
+      stats.push(stat('RANK', `${hood.rank} <span class="dim">of ${hood.n}</span>`, '1 = the biggest user of the meters heard'));
+      if (hood.median > 0) stats.push(stat('VS MEDIAN', `${fmtVal(hood.per_day / hood.median, 2)}×`, `The typical ${c} meter uses ${fmtVal(hood.median, 0)} ${u}/day`));
+      if (this.unitPrice(c) !== null) stats.push(stat('AT YOUR RATE', `${money(this.cost(c, hood.per_day) * 30.4)}<span class="dim">/mo</span>`, 'What this much use would cost at your marginal rate (no fixed charges)'));
+    }
+    if (d.register) stats.push(stat('REGISTER', `${fmtVal(d.register.value, 0)} <span class="dim">${esc(d.unit)}</span>`, `The meter's odometer: its lifetime total, as read ${ago(d.register.t * 1000)}`));
+    if (hood?.heating) stats.push(stat('HEATING', `${fmtVal(hood.heating.ft3_per_hdd, 1)} <span class="dim">ft³/°F·day</span>`, `Gas per heating degree-day: #${hood.heating.rank} of ${hood.heating.n} (median ${fmtVal(hood.heating.median, 1)}). Base ${fmtVal(hood.heating.base_ft3_day, 0)} ft³/day not for heating.`));
+    if (c === 'electric' && hood?.base_kw !== null && hood?.base_kw !== undefined) stats.push(stat('ALWAYS ON', `${fmtVal(hood.base_kw * 1000, 0)} <span class="dim">W</span>`, `Its quietest 5 minutes (typical ${fmtVal((hood.base_kw_median || 0) * 1000, 0)} W)`));
+    const summary = hood?.pct !== null && hood?.pct !== undefined
+      ? `Uses more than <b>${fmtVal(hood.pct, 0)}%</b> of the ${hood.n} ${esc(c)} meters heard: <b>${verdict(hood.pct)}</b>.` : '';
+    const why = hood?.why?.length ? `<ul class="ut-outliers">${hood.why.map((w) => `<li class="amber">${esc(w)}</li>`).join('')}</ul>` : '';
+    const traits = (d.traits || []).map((t) => `<span class="kv" ${t.help ? `title="${esc(t.help)}"` : ''}><span class="k">${esc(t.k.toUpperCase())}</span><span class="v ${t.warn ? 'amber' : ''}">${esc(t.v)}${t.t ? ` <span class="dim">${esc(fmtWhen(t.t))}</span>` : ''}</span></span>`).join('');
+    const flags = d.flags ? Object.entries(d.flags).filter(([, v]) => v).map(([k, v]) => `<span class="kv"><span class="k">${esc(k.toUpperCase())}</span><span class="v amber">${esc(v)}</span></span>`).join('') : '';
+    $('.ut-md-body', this.modal).innerHTML = `
+      <div class="ut-md-stats">${stats.join('')}</div>
+      ${summary ? `<div class="ut-hood-you">${summary}</div>` : ''}${why}
+      <div class="ut-sub">OVER TIME <span class="dim">· ${d.bucket >= 3600 ? 'per hour' : 'per ' + d.bucket / 60 + ' min'}${ourSerial ? ', yours below for comparison' : ''}</span></div>
+      <div class="ut-md-tl"></div>
+      <div class="dim ut-small">Heard precisely for ${Math.round(d.coverage * 100)}% of this window${d.window_total !== null ? `; ${fmtVal(d.window_total, c === 'electric' ? 1 : 0)} ${esc(u)} used in the parts heard` : ''}. Gaps are times the radio was elsewhere, not zero use.</div>
+      <div class="ut-md-cols">
+        <div><div class="ut-sub">DAY BY DAY <span class="dim">· bars this meter, dashes the neighbourhood median${ourSerial ? ', dots yours' : ''}</span></div><div class="ut-md-daily"></div></div>
+        <div><div class="ut-sub">BY HOUR OF DAY <span class="dim">· last 7 days, average ${esc(RATE_UNIT[c] || d.unit)}</span></div><div class="ut-md-prof"></div></div>
+      </div>
+      ${traits ? `<div class="ut-sub">HABITS <span class="dim">· from its last week</span></div><div class="ut-md-traits">${traits}</div>` : ''}
+      ${hood ? `<div class="ut-sub">IN THE NEIGHBOURHOOD <span class="dim">· ${esc(c)} use per day, last 7 days</span></div><div class="ut-md-strip"></div>` : ''}
+      <div class="ut-sub">RADIO</div>
+      <div class="ut-md-traits">
+        <span class="kv"><span class="k">SENDS</span><span class="v">${esc(d.types.join(', '))}${d.intervals ? ' · 5-min intervals' : ''}</span></span>
+        <span class="kv"><span class="k">HEARD</span><span class="v">${fmtInt(d.heard)}×${d.per_hour ? ` · ${fmtVal(d.per_hour, 1)}/h while listening` : ''}</span></span>
+        <span class="kv"><span class="k">FIRST · LAST</span><span class="v">${esc(fmtWhen(d.first))} · ${ago(d.last * 1000)}</span></span>
+        <span class="kv"><span class="k">SIGNAL</span><span class="v">${d.rssi === null ? '—' : fmtVal(d.rssi, 1) + ' dB avg'}${d.rssi_max !== null ? ` · ${fmtVal(d.rssi_max, 1)} max` : ''}</span></span>
+        <span class="kv"><span class="k">UNIT</span><span class="v">${fmtVal(d.scale, d.scale < 0.1 ? 2 : 1)} ${esc(d.unit)}/count</span></span>
+        ${flags}
+      </div>
+      ${d.mine ? '' : '<div class="dim ut-small">Neighbours’ meters are shown by serial only, as usage and comparisons: AETHER doesn’t guess what they were doing.</div>'}`;
+    // over time
+    const bucketH = d.bucket / 3600;
+    const rate = (ser) => ser.map((b) => [b.t, b.v === null ? null : (c === 'water' ? b.v : b.v / bucketH)]);
+    const unitTl = c === 'water' ? `gal per ${d.bucket >= 3600 ? 'hour' : d.bucket / 60 + ' min'}` : RATE_UNIT[c] || d.unit;
+    const kind = c === 'electric' ? 'area' : 'bars';
+    const panels = [{ label: `#${d.serial}`, unit: unitTl, color: col, kind, step: d.bucket, points: rate(d.series), digits: c === 'electric' ? 2 : 1, height: 110, bands: false }];
+    if (d.ours) panels.push({ label: `Yours (#${d.ours.serial})`, unit: unitTl, color: UCOLOR.neutral, kind, step: d.bucket, points: rate(d.ours.series), digits: c === 'electric' ? 2 : 1, height: 80, bands: false });
+    if (d.outdoor?.length && c === 'gas') panels.push({ label: 'Outdoors', unit: '°F', color: UCOLOR.neutral, kind: 'line', points: d.outdoor, digits: 0, height: 56, bands: false });
+    timeline($('.ut-md-tl', this.modal), { start: d.start, end: d.end, panels });
+    // day by day: bars, the neighbourhood median, ours
+    const ourDaily = d.ours?.daily || {};
+    daily($('.ut-md-daily', this.modal), { unit: u, color: col, digits: c === 'electric' ? 1 : 0,
+      rows: d.daily.map((r) => ({ t: r.start, v: r.v ?? NaN, median: hood?.daily_median?.[r.day] ?? NaN, ours: ourDaily[r.day] ?? NaN })) });
+    // by hour
+    const lines = [{ v: hood?.hour_median, color: UCOLOR.neutral, dash: '4 3', name: 'typical' }];
+    if (ourSerial) lines.push({ v: d.ours.hour, color: '#e4fff6', dash: '1 3', name: 'yours' });
+    lines.push({ v: d.hour, color: col, name: d.mine ? 'you' : '#' + d.serial });
+    const pe = $('.ut-md-prof', this.modal);
+    if (d.hour) profile(pe, { lines, unit: RATE_UNIT[c] || d.unit });
+    else pe.innerHTML = '<div class="empty small">Needs about 12 hours heard in the last week.</div>';
+    // where it sits
+    const se = $('.ut-md-strip', this.modal);
+    if (se) {
+      strip(se, { rows: hood.meters.map((m) => ({ serial: m.serial, value: m.per_day, mine: m.mine, estimated: m.estimated })), focus: d.serial,
+        unit: u, color: col, median: hood.median, label: `${NAME[c]} use per day`, onClick: (r) => this.openMeter(r.serial) });
     }
   },
 
@@ -542,7 +689,7 @@ const view = {
     if (!ov) return;
     $('.ut-all-n', this.root).textContent = '· ' + ov.meters.length;
     $('.ut-table', this.root).innerHTML = `<table class="grid-table"><thead><tr><th>METER</th><th>TYPE</th><th>MESSAGES</th><th class="num">HEARD</th><th>LAST</th><th class="num">SIGNAL dB</th><th>UNIT</th><th>FLAGS</th><th></th></tr></thead><tbody>` +
-      ov.meters.map((m) => `<tr class="${m.mine ? 'sel' : ''}"><td>#${m.serial}${m.mine ? ' <span class="ok">· yours</span>' : ''}</td>
+      ov.meters.map((m) => `<tr class="${m.mine ? 'sel' : ''}"><td>${mlink(m.serial)}${m.mine ? ' <span class="ok">· yours</span>' : ''}</td>
         <td><span class="uc-sw" style="background:${UCOLOR[m.commodity] || UCOLOR.neutral}"></span>${esc(m.commodity || '?')}</td>
         <td class="dim">${esc(m.types.join(' '))}${m.intervals ? ' · 5-min' : ''}</td><td class="num">${fmtInt(m.heard)}</td><td>${ago(m.last * 1000)}</td>
         <td class="num">${m.rssi === null ? '—' : fmtVal(m.rssi, 1)}</td>
@@ -557,6 +704,7 @@ const view = {
   async onClick(e) {
     const b = e.target.closest('button');
     if (!b) return;
+    if (b.classList.contains('ut-mlink')) return this.openMeter(+b.dataset.s);
     if (b.classList.contains('ut-focus')) {
       await roamFocus('meters');
       toast('Meter focus engaged: rtl_433 on 915 MHz, continuously. Readings arrive within a minute.', 'ok');
