@@ -1,7 +1,7 @@
 # Remote radio: split AETHER into a radio host and an app host
 
 Status: **live since 2026-12-16 16:31**: the dongle is on the radio host, AETHER runs in Docker on the app host.
-Phases A and B done except the 24-hour check (step 8); results below.
+Phases A and B done except the 24-hour check (step 8); results below. Day-to-day deploys: `AGENTS.md`.
 This page is the work order for the agent that builds it.
 
 ## Goal

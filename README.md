@@ -50,7 +50,7 @@ stream over the LAN. The full plan, with the checks, is [docs/REMOTE-RADIO.md](d
 - **Server:** the `Dockerfile` builds AETHER with rtl_433, rtlamr, direwolf and dump1090-fa; `deploy/compose.yaml`
   runs it with host networking. `AETHER_DATA_DIR` / `AETHER_CAPTURES_DIR` move the data out of the repo.
 - **Scripts** (`deploy/`, reading the git-ignored `deploy/site.env`; copy `site.env.example`): `deploy-radio.sh`,
-  `deploy-app.sh [--trial]`, `check-radio.sh`, `check-app.sh`, `pull-db.sh`. `tools/rtl_tcp_probe.py` tests the stream
+  `deploy-app.sh` (also `--stage`, `--rollback`), `check-radio.sh`, `check-app.sh`, `pull-db.sh`. `tools/rtl_tcp_probe.py` tests the stream
   over the network; `tools/fake_rtl_tcp.py` is a stand-in rtl_tcp for testing without a dongle.
 
 The survey is about half as fast over rtl_tcp: each hop waits out samples that were already in flight.
@@ -102,9 +102,9 @@ Keyboard shortcuts: `1`–`8` switch views, `space` mutes audio, `←/→` nudge
 
 ## VS Code tasks
 
-`Ctrl+Shift+B` runs the server. Other tasks (Terminal → Run Task): run on LAN, open the UI, stop the server,
-free the SDR (kill stray radio tools), check the radio, install/update dependencies, back up the database, and
-replay an IQ recording through rtl_433.
+`Ctrl+Shift+B` deploys the committed code to the server (see [AGENTS.md](AGENTS.md) for the workflow). Other tasks
+(Terminal → Run Task → `AETHER: …`): stage on a copy of the live data, roll back, check the server or the radio host,
+follow the server log, pull a DB snapshot and run locally on it, install dependencies, replay an IQ recording.
 
 ## Tips
 

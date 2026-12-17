@@ -2,81 +2,177 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "AETHER: Run server",
-      "detail": "Start the backend on http://localhost:8433 (Ctrl+C in the terminal to stop)",
+      "label": "AETHER: Deploy to the server",
+      "detail": "Ship the committed code: preflight, build, DB snapshot, restart, health check; rolls back by itself if unhealthy",
       "type": "shell",
-      "command": "./run.sh",
-      "isBackground": true,
-      "group": { "kind": "build", "isDefault": true },
-      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
-      "problemMatcher": {
-        "owner": "aether",
-        "pattern": { "regexp": "^(ERROR)\\s+(.*)$", "severity": 1, "message": 2 },
-        "background": { "activesBegin": "AETHER", "beginsPattern": "AETHER\\s+▸", "endsPattern": "AETHER online" }
+      "command": "deploy/deploy-app.sh",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      },
+      "problemMatcher": [],
+      "group": {
+        "kind": "build",
+        "isDefault": true
       }
     },
     {
-      "label": "AETHER: Run server (LAN / Tailscale)",
-      "detail": "Bind 0.0.0.0 so other devices can reach it. There's no login, so only use on networks you trust",
+      "label": "AETHER: Stage on the server (:8533, copy of live data)",
+      "detail": "Run the committed code against a fresh copy of the live data, Roam off, no radio. Live is untouched",
       "type": "shell",
-      "command": "./run.sh --host 0.0.0.0",
+      "command": "deploy/deploy-app.sh --stage",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Stop staging",
+      "detail": "Remove the staging container and its data copy",
+      "type": "shell",
+      "command": "deploy/deploy-app.sh --stage-stop",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Roll back the server",
+      "detail": "Go back to the previous image (the database is kept)",
+      "type": "shell",
+      "command": "deploy/deploy-app.sh --rollback",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Roll back the server + restore DB",
+      "detail": "Previous image AND the newest pre-deploy DB snapshot (events since then are set aside in data/backups/)",
+      "type": "shell",
+      "command": "deploy/deploy-app.sh --rollback --restore-db latest",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Check the server",
+      "detail": "Container, API, mission, meter data, Home Assistant, Frigate, radio",
+      "type": "shell",
+      "command": "deploy/check-app.sh",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Check radio host",
+      "detail": "Radio host: agent, dongle, power, under-voltage, DNS",
+      "type": "shell",
+      "command": "deploy/check-radio.sh --want-dongle",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Server log (follow)",
+      "detail": "docker logs -f on the server (Ctrl+C to stop)",
+      "type": "shell",
+      "command": ". deploy/site.env && ssh $APP_SSH docker logs --tail 100 -f aether",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      },
+      "problemMatcher": [],
+      "isBackground": true
+    },
+    {
+      "label": "AETHER: Open UI (server)",
+      "detail": "",
+      "type": "shell",
+      "command": ". deploy/site.env && xdg-open http://$APP_ADDR:8433",
+      "presentation": {
+        "reveal": "never",
+        "panel": "shared",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Open staging UI",
+      "detail": "",
+      "type": "shell",
+      "command": ". deploy/site.env && xdg-open http://$APP_ADDR:8533",
+      "presentation": {
+        "reveal": "never",
+        "panel": "shared",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Pull server DB",
+      "detail": "Consistent snapshot of the live DB to data/server-snapshot/ (Roam off in the copy)",
+      "type": "shell",
+      "command": "deploy/pull-db.sh",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "AETHER: Run locally on the server snapshot (:8533)",
+      "detail": "Local dev server on data/server-snapshot (run 'Pull server DB' first). No radio: it never touches the radio host",
+      "type": "shell",
+      "command": "test -f data/server-snapshot/aether.db || { echo 'run \"AETHER: Pull server DB\" first'; exit 1; }; .venv/bin/python - <<'EOF'\nimport sqlite3; c=sqlite3.connect('data/server-snapshot/aether.db'); c.execute(\"INSERT OR REPLACE INTO settings VALUES('roam_running','false')\"); c.execute(\"INSERT OR REPLACE INTO settings VALUES('radio','{\\\"mode\\\": \\\"local\\\"}')\"); c.commit()\nEOF\nAETHER_DATA_DIR=data/server-snapshot AETHER_CAPTURES_DIR=data/server-snapshot/captures ./run.sh --port 8533",
       "isBackground": true,
-      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
-      "problemMatcher": []
-    },
-    {
-      "label": "AETHER: Run server + open browser",
-      "detail": "Start the server, then open the UI",
-      "dependsOn": ["AETHER: Run server"],
-      "type": "shell",
-      "command": "xdg-open http://localhost:8433",
-      "problemMatcher": []
-    },
-    {
-      "label": "AETHER: Open UI in browser",
-      "type": "shell",
-      "command": "xdg-open http://localhost:8433",
-      "presentation": { "reveal": "never" },
-      "problemMatcher": []
-    },
-    {
-      "label": "AETHER: Stop server",
-      "detail": "Stop a server started outside this VS Code terminal (it releases the radio cleanly)",
-      "type": "shell",
-      "command": "pkill -TERM -f '[.]venv/bin/python -m aether' && echo 'stopped' || echo 'server was not running'",
-      "presentation": { "reveal": "always" },
-      "problemMatcher": []
-    },
-    {
-      "label": "AETHER: Free the SDR (kill stray radio tools)",
-      "detail": "Use after 'usb_claim_interface error -6': kills leftover rtl_tcp/rtl_433/rtl_fm/rtl_power/rtl_adsb/rtlamr/direwolf",
-      "type": "shell",
-      "command": "for t in rtl_tcp rtl_433 rtl_fm rtl_power rtl_adsb rtl_sdr rtlamr direwolf; do pkill -x $t && echo \"killed $t\"; done; echo done",
-      "presentation": { "reveal": "always" },
-      "problemMatcher": []
-    },
-    {
-      "label": "AETHER: Check radio",
-      "detail": "Confirm the dongle is detected and can be opened (stop missions first)",
-      "type": "shell",
-      "command": "lsusb | grep -i -E 'rtl|0bda:283' ; timeout 4 rtl_test -t 2>&1 | head -8",
-      "presentation": { "reveal": "always" },
-      "problemMatcher": []
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": {
+        "owner": "aether",
+        "pattern": {
+          "regexp": "^(ERROR)\\s+(.*)$",
+          "severity": 1,
+          "message": 2
+        },
+        "background": {
+          "activesBegin": "AETHER",
+          "beginsPattern": "AETHER\\s+▸",
+          "endsPattern": "AETHER online"
+        }
+      }
     },
     {
       "label": "AETHER: Install / update dependencies",
       "detail": "Python venv packages + rtlamr (rtl-sdr, rtl-433 and direwolf come from apt)",
       "type": "shell",
       "command": "[ -d .venv ] || uv venv .venv; uv pip install --python .venv/bin/python -r requirements.txt && go install github.com/bemasher/rtlamr@latest && echo OK",
-      "presentation": { "reveal": "always" },
-      "problemMatcher": []
-    },
-    {
-      "label": "AETHER: Back up database",
-      "detail": "Copy data/aether.db to data/backups/ with a timestamp (safe while running)",
-      "type": "shell",
-      "command": "mkdir -p data/backups && sqlite3 data/aether.db \".backup data/backups/aether-$(date +%Y%m%d-%H%M%S).db\" 2>/dev/null || .venv/bin/python -c \"import sqlite3,time; s=sqlite3.connect('data/aether.db'); d=sqlite3.connect(time.strftime('data/backups/aether-%Y%m%d-%H%M%S.db')); s.backup(d); print('backed up')\"; ls -lh data/backups | tail -3",
-      "presentation": { "reveal": "always" },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      },
       "problemMatcher": []
     },
     {
@@ -84,7 +180,9 @@
       "detail": "Decode a saved .cu8 recording; reads the file only, the radio is not used",
       "type": "shell",
       "command": "rtl_433 -r \"${input:iqFile}\" -F json -M level",
-      "presentation": { "reveal": "always" },
+      "presentation": {
+        "reveal": "always"
+      },
       "problemMatcher": []
     }
   ],
