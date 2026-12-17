@@ -212,8 +212,10 @@ textarea.bad, input.bad { border-color: var(--red); box-shadow: 0 0 0 1px rgba(2
 
 /* ---------- event rows ---------- */
 .ev-list { font-size: 12px; }
+/* 12-hour clock: room for "12:34:56 PM" in the time columns */
+.h12 { --ev-t: 84px; --sx-t: 70px; }
 .ev-row {
-  display: grid; grid-template-columns: 64px 78px minmax(110px, 190px) 70px 98px 1fr; gap: 8px; align-items: center;
+  display: grid; grid-template-columns: var(--ev-t, 64px) 78px minmax(110px, 190px) 70px 98px 1fr; gap: 8px; align-items: center;
   padding: 3px 6px; border-bottom: 1px solid rgba(57, 255, 159, 0.05); white-space: nowrap;
 }
 .ev-row[data-key] { cursor: pointer; }
@@ -224,7 +226,7 @@ textarea.bad, input.bad { border-color: var(--red); box-shadow: 0 0 0 1px rgba(2
 .ev-model { color: var(--text-hi); overflow: hidden; text-overflow: ellipsis; }
 .ev-freq { color: var(--cyan); font-variant-numeric: tabular-nums; }
 .ev-sum { overflow: hidden; text-overflow: ellipsis; color: var(--text); }
-.ev-list.compact .ev-row { grid-template-columns: 64px 78px 0 66px 96px 1fr; }
+.ev-list.compact .ev-row { grid-template-columns: var(--ev-t, 64px) 78px 0 66px 96px 1fr; }
 .ev-list.compact .ev-model { display: none; }
 .flash { animation: flash 1.4s ease-out; }
 @keyframes flash { 0% { background: rgba(57, 255, 159, 0.35); } 100% { background: transparent; } }
@@ -548,7 +550,7 @@ textarea.bad, input.bad { border-color: var(--red); box-shadow: 0 0 0 1px rgba(2
 .log-sys { display: flex; flex-direction: column; min-height: 0; }
 .log-sys select { margin-left: auto; font-size: 10px; padding: 2px 4px; }
 .sys-rows { overflow: auto; flex: 1; font-size: 11px; }
-.sys-row { display: grid; grid-template-columns: 62px 44px 1fr; gap: 6px; padding: 2px 0; border-bottom: 1px solid rgba(57, 255, 159, 0.04); }
+.sys-row { display: grid; grid-template-columns: var(--ev-t, 62px) 44px 1fr; gap: 6px; padding: 2px 0; border-bottom: 1px solid rgba(57, 255, 159, 0.04); }
 .sys-row .lv { font-size: 9px; font-weight: 700; padding-top: 2px; }
 .sys-row .msg { white-space: pre-wrap; word-break: break-word; }
 .lv-info .lv { color: var(--green-d); }
@@ -585,7 +587,7 @@ textarea.bad, input.bad { border-color: var(--red); box-shadow: 0 0 0 1px rgba(2
   .ops-grid { grid-template-columns: 1fr; grid-template-areas: "mission" "roam" "tiles" "feed" "chart" "top" "presets"; }
   .ops-tiles { grid-template-columns: 1fr 1fr; }
   .top-status .chip:not(#chip-mission) { display: none; }
-  .ev-row { grid-template-columns: 58px 70px 1fr; }
+  .ev-row { grid-template-columns: var(--ev-t, 58px) 70px 1fr; }
   .ev-row .ev-freq, .ev-row .ev-rssi { display: none; }
   .ev-row .ev-sum { grid-column: 1 / -1; }
 }

@@ -14,7 +14,7 @@ from .radio import Radio, RadioError
 from .spurs import SpurMask
 from .store import Store
 from .utility import Utility
-from .util import now_iso
+from .util import clock_hm, now_iso
 
 # A dongle can wedge so every tool that opens it fails on its first register write (libusb -9), and it
 # stays that way until it is re-plugged (seen 2026-12-16 after back-to-back restarts). rtlamr shows it
@@ -291,7 +291,7 @@ class Roam:
             f = FOCUS_BY_ID[self.focus["id"]]
             until = self.focus.get("until")
             self.app.log(f"ROAM: focus on {f['name']} " + (
-                f"until {time.strftime('%H:%M', time.localtime(until))}, then the full playlist" if until
+                f"until {clock_hm(*time.localtime(until)[3:5], self.app.store.settings()['hour12'])}, then the full playlist" if until
                 else "until further notice"))
         else:
             self.app.log("ROAM: autonomous mode engaged")

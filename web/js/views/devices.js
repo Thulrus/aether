@@ -1,5 +1,5 @@
 // DEVICES: catalog of discovered emitters + detail drawer.
-import { $, esc, ago, fmtMHz, fmtInt, fmtDateTime, kindBadge, rssiBar, debounce, throttle, KIND_ICON, KIND_HELP, parseHash, parseTs } from '../util.js';
+import { $, esc, ago, fmtMHz, fmtInt, fmtDateTime, kindBadge, rssiBar, debounce, throttle, KIND_ICON, KIND_HELP, parseHash, parseTs, clockTime, fmtHour } from '../util.js';
 import { on } from '../bus.js';
 import { get, patch, post, del, qs, roamFocus } from '../api.js';
 import { state } from '../store.js';
@@ -14,7 +14,7 @@ const CHART_COLORS = [C.cyan, C.green, C.amber, '#c38bff', '#ff7ac6', '#7ad7ff']
 
 const clock = (epoch) => {
   const d = new Date(epoch * 1000);
-  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  const hm = clockTime(d, false);
   return Date.now() - d.getTime() > 20 * 3600 * 1000 ? `${d.toLocaleDateString([], { weekday: 'short' })} ${hm}` : hm;
 };
 
@@ -348,7 +348,7 @@ const view = {
     const ticks = [];
     for (; t < until; t += step) {
       const d = new Date(t * 1000);
-      const lbl = d.getHours() === 0 ? d.toLocaleDateString([], { weekday: 'short' }) : String(d.getHours()).padStart(2, '0') + 'h';
+      const lbl = d.getHours() === 0 ? d.toLocaleDateString([], { weekday: 'short' }) : fmtHour(d.getHours(), 'h');
       ticks.push(`<span style="left:${pct(t)}%">${lbl}</span>`);
     }
     return `<div class="veh-tl"><canvas></canvas></div><div class="veh-axis">${ticks.join('')}<span class="now" style="left:100%">now</span></div>`;

@@ -155,7 +155,7 @@
 .sx-cat .sx-g-row { padding-left: 10px; }
 
 .sx-hit {
-  display: grid; grid-template-columns: 54px 66px 1fr 30px 20px; gap: 5px; align-items: center;
+  display: grid; grid-template-columns: var(--sx-t, 54px) 66px 1fr 30px 20px; gap: 5px; align-items: center;
   padding: 4px 3px; font-size: 11px; cursor: pointer; border-bottom: 1px solid rgba(57, 255, 159, 0.05);
 }
 .sx-hit:hover { background: rgba(57, 255, 159, 0.06); }

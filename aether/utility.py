@@ -27,6 +27,8 @@ import threading
 import time
 from datetime import datetime, timedelta
 
+from .util import clock_hm
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meter_meta(
   serial INTEGER PRIMARY KEY, commodity TEXT, ert_type TEXT, types TEXT, phase REAL,
@@ -1183,15 +1185,16 @@ class Utility:
         out.append({"k": "biggest hour", "v": f"{peak['v']:,.1f} {rate_unit}", "t": peak["t"],
                     "help": "The hour with the most use in the last week"})
         if hour and any(v for v in hour if v):
+            h12 = self.store.settings()["hour12"]
             busiest = max(range(24), key=lambda h: hour[h] or 0)
-            out.append({"k": "busiest time of day", "v": f"{busiest:02d}:00–{(busiest + 1) % 24:02d}:00",
+            out.append({"k": "busiest time of day", "v": f"{clock_hm(busiest, 0, h12)}–{clock_hm((busiest + 1) % 24, 0, h12)}",
                         "help": "The hour of the day with the highest average use"})
             known = [hour[h] for h in range(24) if hour[h] is not None]
             night = [hour[h] for h in range(0, 5) if hour[h] is not None]
             if total > 0 and len(known) >= 20 and night:
                 share = statistics.mean(night) * 5 / max(1e-9, statistics.mean(known) * 24)
                 out.append({"k": "overnight share", "v": f"{100 * share:.0f}%",
-                            "help": "Share of a typical day's use between midnight and 05:00 (21% if use were flat)"})
+                            "help": "Share of a typical day's use between midnight and 5 AM (21% if use were flat)"})
         if com == "electric" and total > 0:
             avg = total / len(vals)
             out.append({"k": "average power", "v": f"{avg:.2f} kW"})

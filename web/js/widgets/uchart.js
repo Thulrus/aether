@@ -1,7 +1,7 @@
 // SVG charts for the Utilities view: a stacked timeline (one panel per measure, shared time axis, one
 // crosshair), a strip plot (one dot per meter, ours ringed), and an hour-of-day profile.
 // Commodity colors are validated for the dark surface (dataviz validator: band, chroma, CVD, contrast).
-import { esc } from '../util.js';
+import { clockTime, esc, fmtHour, fmtHourSpan } from '../util.js';
 
 export const UCOLOR = { electric: '#c9850e', gas: '#9d6fe8', water: '#14a6c0', neutral: '#8fa9a2' };
 const INK = '#b9d3cc', INK2 = '#6f8f86', GRID = 'rgba(185,211,204,0.08)', BAND = 'rgba(185,211,204,0.09)';
@@ -55,13 +55,13 @@ function fmtTick(t, span) {
   const d = new Date(t * 1000);
   if (span > 2 * 86400) return d.toLocaleDateString([], { weekday: 'short', day: 'numeric' });
   const hh = d.getHours();
-  if (hh === 0) return d.toLocaleDateString([], { weekday: 'short' }) + ' 00:00';
-  return String(hh).padStart(2, '0') + ':00';
+  if (hh === 0) return d.toLocaleDateString([], { weekday: 'short' }) + ' ' + fmtHour(0);
+  return fmtHour(hh);
 }
 
 export function fmtWhen(t, withDay = true) {
   const d = new Date(t * 1000);
-  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  const time = clockTime(d, false);
   return withDay ? d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) + ' ' + time : time;
 }
 
@@ -292,7 +292,7 @@ export function profile(el, { ours, median, color, unit = 'kW', lines }) {
   }
   for (const h of [0, 6, 12, 18, 23]) {
     const t = svgEl('text', { x: X(h), y: H - 6, 'text-anchor': 'middle', fill: INK2, 'font-size': 10 }, svg);
-    t.textContent = String(h).padStart(2, '0') + ':00';
+    t.textContent = fmtHour(h);
   }
   const ends = [];
   const line = (arr, stroke, dash, name) => {
@@ -327,7 +327,7 @@ export function profile(el, { ours, median, color, unit = 'kW', lines }) {
   hit.addEventListener('mousemove', (ev) => {
     const r = svg.getBoundingClientRect();
     const h = Math.max(0, Math.min(23, Math.floor(((ev.clientX - r.left - padL) / (W - padL - padR)) * 24)));
-    tip.innerHTML = `<div class="uc-tip-h">${String(h).padStart(2, '0')}:00–${String(h).padStart(2, '0')}:59</div>` +
+    tip.innerHTML = `<div class="uc-tip-h">${fmtHourSpan(h)}</div>` +
       lines.map((l) => `<div class="uc-tip-row"><span class="uc-sw" style="background:${l.color}"></span>${esc(l.name)}<b>${fmtVal(l.v[h])}</b><span class="dim">${esc(unit)}</span></div>`).join('');
     tip.classList.remove('hidden');
     const x = X(h);

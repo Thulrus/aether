@@ -11,6 +11,13 @@ def epoch_to_iso(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
+def clock_hm(hour: int, minute: int, hour12: bool = False) -> str:
+    """Time of day for people: "15:04", or "3:04 PM" with the hour12 setting."""
+    if hour12:
+        return f"{hour % 12 or 12}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
+    return f"{hour:02d}:{minute:02d}"
+
+
 # ---------------------------------------------------------------- summaries
 
 _ISM_SKIP = {

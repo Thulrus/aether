@@ -1,5 +1,5 @@
 // Hand-drawn canvas charts.
-import { fitCanvas, parseTs } from '../util.js';
+import { clockTime, fitCanvas, parseTs } from '../util.js';
 
 export const C = {
   green: '#39ff9f', cyan: '#2de2ff', amber: '#ffb020', red: '#ff4d5e',
@@ -71,8 +71,8 @@ export function timeChart(canvas, points, { color = C.cyan, label = '', unit = '
   for (let i = 0; i <= 3; i++) {
     const t = t0 + ((t1 - t0) * i) / 3;
     const d = new Date(t);
-    const s = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-    ctx.fillText(s, Math.min(w - 34, X(t) - (i ? 16 : 0)), h - 3);
+    const s = clockTime(d, false);
+    ctx.fillText(s, Math.min(w - ctx.measureText(s).width - 4, X(t) - (i ? 16 : 0)), h - 3);
   }
   // line + glow fill
   ctx.beginPath();

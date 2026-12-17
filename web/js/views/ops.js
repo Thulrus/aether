@@ -1,5 +1,5 @@
 // OVERVIEW (id "ops"): start here — guide, mission launcher, captured-so-far, live feed.
-import { $, esc, fmtInt, parseTs, throttle, KIND_ICON, KIND_HELP } from '../util.js';
+import { $, esc, clockTime, fmtHour, fmtInt, parseTs, throttle, KIND_ICON, KIND_HELP } from '../util.js';
 import { on } from '../bus.js';
 import { get, startMission, stopMission, roamStart, roamStop } from '../api.js';
 import { state } from '../store.js';
@@ -179,7 +179,7 @@ const view = {
     const focusCard = `<div class="mcard focus-card ${focus ? 'running' : ''}">
         <div class="mc-top"><span class="mc-ico amber">◎</span><span class="mc-name">Focus</span>
           ${focus ? `<span class="act-pill p-roam">${esc(focus.icon)} ${esc(focus.name.toUpperCase())}</span>` : ''}</div>
-        <div class="mc-blurb">${focus ? `Listening only for ${esc(focus.name.toLowerCase())}. ${esc(focus.blurb)} ${focus.until ? `Until ${new Date(focus.until * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}, then back to the full Roam playlist.` : 'Until further notice.'} <a href="${esc(focus.results)}">See results →</a>` : 'Keep the radio on one subject instead of rotating: pick what you care about right now. Survives a restart, like Roam.'}</div>
+        <div class="mc-blurb">${focus ? `Listening only for ${esc(focus.name.toLowerCase())}. ${esc(focus.blurb)} ${focus.until ? `Until ${clockTime(new Date(focus.until * 1000), false)}, then back to the full Roam playlist.` : 'Until further notice.'} <a href="${esc(focus.results)}">See results →</a>` : 'Keep the radio on one subject instead of rotating: pick what you care about right now. Survives a restart, like Roam.'}</div>
         ${focusPickerHtml(focus)}
       </div>`;
 
@@ -269,7 +269,7 @@ const view = {
     const data = (s.events_per_hour || []).map(([h, n]) => [h, n]);
     barChart(this.root.querySelector('.chart24'), data, {
       labelEvery: 4,
-      fmtLabel: (h) => { const t = parseTs(h); return t ? String(new Date(t).getHours()).padStart(2, '0') + 'h' : ''; },
+      fmtLabel: (h) => { const t = parseTs(h); return t ? fmtHour(new Date(t).getHours(), 'h') : ''; },
     });
     const top = s.top_models || [];
     const max = Math.max(1, ...top.map((t) => t[1]));

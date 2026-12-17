@@ -42,6 +42,10 @@ export async function openSettings() {
         LOOK UP FLIGHTS ONLINE</label>
       <div class="form-note">Sends heard callsigns and aircraft hex codes (never your location) to adsbdb.com
         to fetch the scheduled route, aircraft type, registration and photo. Results are cached locally.</div>
+      <label>TIME FORMAT<select name="hour12">
+        <option value="0" ${s.hour12 ? '' : 'selected'}>24-hour (15:04)</option>
+        <option value="1" ${s.hour12 ? 'selected' : ''}>12-hour (3:04 PM)</option>
+      </select></label>
       <div class="form-sep">FRIGATE (CAMERA PHOTOS FOR VEHICLES)</div>
       <label>FRIGATE URL<input name="cam_url" value="${esc(cam.url || '')}" placeholder="https://frigate.local:8971"></label>
       <label>USER<input name="cam_user" value="${esc(cam.user || '')}" placeholder="a viewer login" autocomplete="off"></label>
@@ -74,6 +78,7 @@ export async function openSettings() {
       lon: num(form.lon.value),
       ppm: Number(form.ppm.value || 0) | 0,
       online_lookup: form.online_lookup.checked,
+      hour12: form.hour12.value === '1',
     };
     const camBody = { url: form.cam_url.value.trim() || null, user: form.cam_user.value.trim() };
     if (form.cam_password.value) camBody.password = form.cam_password.value;

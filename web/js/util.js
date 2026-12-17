@@ -73,10 +73,45 @@ export function fmtDuration(sec) {
   return (h ? h + ':' : '') + p(m) + ':' + p(s);
 }
 
+/* Clock format: 12- or 24-hour, the `hour12` station setting. A copy in localStorage lets the first paint use it. */
+const H12_KEY = 'aether.hour12';
+let hour12 = false;
+try { hour12 = localStorage.getItem(H12_KEY) === '1'; } catch { /* storage blocked */ }
+document.documentElement.classList.toggle('h12', hour12);
+
+/** Apply the setting; true if it changed and was kept for the next load (so a reload redraws in the new format). */
+export function setHour12(v) {
+  if (!!v === hour12) return false;
+  hour12 = !!v;
+  document.documentElement.classList.toggle('h12', hour12);
+  try { localStorage.setItem(H12_KEY, hour12 ? '1' : '0'); } catch { return false; /* storage blocked */ }
+  return true;
+}
+
+/** Local time of a Date: "15:04:05" / "3:04:05 PM" (no seconds: "15:04" / "3:04 PM"). */
+export function clockTime(d, seconds = true) {
+  return d.toLocaleTimeString([], {
+    hour: hour12 ? 'numeric' : '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}),
+    hourCycle: hour12 ? 'h12' : 'h23',
+  });
+}
+
+/** An hour of the day (0-23) for axes: "15" + suffix24 / "3 PM". */
+export function fmtHour(h, suffix24 = ':00') {
+  return hour12 ? `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}` : String(h).padStart(2, '0') + suffix24;
+}
+
+/** The whole hour as a range: "15:00–15:59" / "3:00–3:59 PM". */
+export function fmtHourSpan(h) {
+  if (!hour12) return `${fmtHour(h)}–${fmtHour(h, ':59')}`;
+  const n = h % 12 || 12;
+  return `${n}:00–${n}:59 ${h < 12 ? 'AM' : 'PM'}`;
+}
+
 export function fmtTime(ts) {
   const t = parseTs(ts);
   if (t === null) return '—';
-  return new Date(t).toLocaleTimeString([], { hour12: false });
+  return clockTime(new Date(t));
 }
 
 export function fmtDateTime(ts) {
@@ -84,7 +119,7 @@ export function fmtDateTime(ts) {
   if (t === null) return '—';
   const d = new Date(t);
   return d.toLocaleDateString([], { month: 'short', day: '2-digit' }) + ' ' +
-    d.toLocaleTimeString([], { hour12: false });
+    clockTime(d);
 }
 
 export function debounce(fn, ms) {

@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS aprs(
   last_seen TEXT, path TEXT, raw TEXT);
 """
 
-DEFAULT_SETTINGS = {"lat": None, "lon": None, "station_name": "AETHER-1", "ppm": 0, "online_lookup": True}
+DEFAULT_SETTINGS = {"lat": None, "lon": None, "station_name": "AETHER-1", "ppm": 0, "online_lookup": True,
+                    "hour12": False}
 DEFAULT_BOOKMARKS = [
     ("NOAA Weather 162.550", 162_550_000, "nfm", 12500, "NOAA weather radio channel 7"),
     ("NOAA Weather 162.400", 162_400_000, "nfm", 12500, "NOAA weather radio channel 2"),

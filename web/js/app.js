@@ -1,5 +1,5 @@
 // AETHER frontend entry: router, header, activity strip, global shortcuts.
-import { $, esc, fmtDuration, fmtBytes, fmtInt, parseTs, ago, parseHash } from './util.js';
+import { $, esc, fmtDuration, fmtBytes, fmtInt, parseTs, ago, parseHash, clockTime, setHour12 } from './util.js';
 import { on } from './bus.js';
 import { state, startLive, refreshStatus, loadSettings, loadPresets, loadRoam, serverNow } from './store.js';
 import { stopMission, roamStop, roamStart, startMission } from './api.js';
@@ -277,7 +277,7 @@ function flushNew() {
 
 function tickClock() {
   const d = new Date();
-  $('#clock-local').textContent = d.toLocaleTimeString([], { hour12: false });
+  $('#clock-local').textContent = clockTime(d);
   $('#clock-utc').textContent = d.toISOString().slice(11, 19);
 }
 
@@ -315,6 +315,8 @@ function boot() {
     if (s?.roam?.running && !state.roamCfg) loadRoam();
   });
 
+  // Clock format changed (here, or on another device since the last visit): redraw everything in the new one
+  on('settings', (s) => { if (s && setHour12(s.hour12)) location.reload(); });
   $('#btn-settings').addEventListener('click', openSettings);
 
   setInterval(() => { tickClock(); refresh(); }, 1000);

@@ -106,7 +106,7 @@ Roam mode drives missions automatically; a manual mission start while roaming st
 - `POST /api/roam/start` → `Status` (the full playlist; also leaves a focus); `POST /api/roam/stop` → `Status` (also ends a focus)
 - `POST /api/roam/focus` body `{focus: "cars"|"weather"|"meters"|"aircraft"|"aprs", minutes?: number|null}` → `Status`:
   Roam on one subject until stopped, or for `minutes` and then the full playlist. Survives a restart. `RoamConfig.focuses` lists them.
-- `GET /api/settings` → `{lat: number|null, lon: number|null, station_name: string, ppm: int}`; `PUT /api/settings` (any subset) → settings
+- `GET /api/settings` → `{lat: number|null, lon: number|null, station_name: string, ppm: int, online_lookup: bool, hour12: bool}` (`hour12`: show times as 3:04 PM instead of 15:04); `PUT /api/settings` (any subset) → settings
 - `GET /api/radio` → `{mode: "local"|"remote", host, port, agent_port}`; `PUT /api/radio` (any subset) → same, 400 on a bad value.
   Where the dongle is: `local` = USB on this machine (missions spawn rtl_tcp/rtl_433/… here), `remote` = rtl_tcp on a radio host
   (`host:port`) with the aether-radio agent on `agent_port` (null: no agent, health unknown). Takes effect at the next mission start.
