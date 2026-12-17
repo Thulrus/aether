@@ -20,7 +20,7 @@ const PRICE_FIELDS = [   // the user's rates, from their bills (stored server-si
   ['electric_kwh', 'Electric', '$ per kWh', 'The rate for the next kWh (the upper tier if the bill has tiers).'],
   ['gas_dth', 'Gas', '$ per Dth', 'Dekatherm price on the gas bill (1 Dth = 10 therms).'],
   ['gas_btu_factor', 'Gas heat content', 'Dth per Mcf', "The bill's BTU / heat-content factor. About 1.037 at sea level, lower at altitude."],
-  ['water_kgal', 'Water', '$ per 1,000 gal', 'The volume rate on the water bill.'],
+  ['water_kgal', 'Water', '$ per 1,000 gal', 'The volume rate on the water bill. Billed per CCF (100 ft³)? Divide that price by 0.748.'],
 ];
 
 const view = {
@@ -36,7 +36,9 @@ const view = {
       <div class="panel">
         <div class="panel-title">YOUR HOUSE <span class="dim ut-mine-note"></span>
           <span class="grow"></span>
+          <button class="btn btn-xs ut-rates-btn" title="Your electric, gas and water rates, used for every cost on this page">$ RATES</button>
           <span class="seg seg-xs ut-range">${[1, 3, 7].map((d) => `<button data-d="${d}" class="${d === 1 ? 'on' : ''}">${d === 1 ? '24 H' : d + ' DAYS'}</button>`).join('')}</span></div>
+        <div class="ut-rates"></div>
         <div class="ut-tiles"></div>
         <div class="ut-timeline"></div>
         <div class="dim ut-tl-note"></div>
@@ -82,6 +84,11 @@ const view = {
     this.bindSeg('.ut-bd-range', (b) => { this.bdDays = +b.dataset.d; this.loadBreakdown(); });
     root.addEventListener('change', (e) => this.onChange(e));
     root.addEventListener('click', (e) => this.onClick(e));
+    root.addEventListener('keydown', (e) => {
+      if (!e.target.classList?.contains('ut-price')) return;
+      if (e.key === 'Enter') this.savePrices();
+      else if (e.key === 'Escape') this.openRates(false);
+    });
     root.addEventListener('toggle', (e) => {   // keep the ranked lists open across refreshes
       if (e.target.matches?.('.ut-hood-list')) (this.hoodOpen ||= {})[e.target.dataset.c] = e.target.open;
     }, true);
@@ -137,7 +144,7 @@ const view = {
   },
   async loadOverview() {
     try { this.data.ov = await get('/api/utility', { quiet: true }); } catch { return; }
-    this.renderStatus(); this.renderIdent(); this.renderTest(); this.renderTable();
+    this.renderStatus(); this.renderIdent(); this.renderTest(); this.renderTable(); this.renderRates();
     if (this.data.home) this.renderHome();     // costs come with the overview
     if (this.data.bd) this.renderBreakdown();
   },
@@ -267,7 +274,10 @@ const view = {
   },
 
   tileCost(c, m) {
-    if (this.unitPrice(c) === null) return '';
+    if (this.unitPrice(c) === null) {
+      const k = PRICE_FIELDS.find(([, label]) => label.toLowerCase() === c)[0];
+      return `<div class="ut-tile-cost"><button class="ut-linkbtn ut-rates-open" data-k="${k}">+ add your ${NAME[c].toLowerCase()} rate to see costs</button></div>`;
+    }
     const val = (x) => x && x.v !== null ? money(this.cost(c, x.v)) : '—';
     const avg = m.avg_day !== null ? this.cost(c, m.avg_day) : null;
     return `<div class="ut-tile-cost"><span>${val(m.today)} <span class="dim">today</span></span>
@@ -408,7 +418,6 @@ const view = {
       cols.push(`<div class="ut-bd-col" style="--c:${UCOLOR.gas}"><div class="ut-ident-h">${ICON.gas} GAS</div><div class="empty small">Not enough readings in this window yet.</div></div>`);
     }
     el.innerHTML = `<div class="ut-bd-grid">${cols.join('') || '<div class="empty small">Needs your meters identified and some hours of meter focus.</div>'}</div>
-      ${this.priceEditor()}
       <details class="ut-limits"><summary class="dim">What can't be split, and why</summary><ul class="ut-outliers">
         <li>Loads under ~150 W (a fridge's compressor, TVs, computers, lights): the electric meter counts 10 Wh, so a 5-minute interval only shows power in 120 W steps. They stay in <i>always on</i> and <i>other</i>.</li>
         <li>Similar big loads at the same time (oven, dryer element, space heater are all 3–5 kW of plain heating): told apart only by length, on/off pattern and the names you give.</li>
@@ -417,32 +426,44 @@ const view = {
       </ul></details>`;
   },
 
-  priceEditor() {
+  /* The rates editor sits above the tiles. While it's open it isn't redrawn, so a refresh can't wipe what's being typed. */
+  renderRates(force) {
+    const el = $('.ut-rates', this.root);
     const pr = this.data.ov?.prices;
-    if (!pr) return '';
+    $('.ut-rates-btn', this.root)?.classList.toggle('on', !!this.ratesOpen);
+    if (!this.ratesOpen || !pr) { el.innerHTML = ''; return; }
+    if (el.firstElementChild && !force) return;
     const r = pr.rates || {};
-    const set = PRICE_FIELDS.filter(([k]) => r[k]).length;
-    return `<details class="ut-limits ut-prices" ${this.pricesOpen ? 'open' : ''}><summary class="dim">Prices
-        ${set ? `<span class="dim">· ${set} of ${PRICE_FIELDS.length} set</span>` : '· <span class="amber">not set: add your rates to see costs</span>'}</summary>
+    el.innerHTML = `<div class="ut-rates-box">
       <div class="ut-price-grid">${PRICE_FIELDS.map(([k, label, unit, help]) => `
         <label title="${esc(help)}"><span>${esc(label)}</span>
-          <input type="number" step="any" min="0" class="ut-price" data-k="${k}" value="${r[k] ?? ''}" placeholder="${k === 'gas_btu_factor' ? '1.037' : ''}">
+          <input type="number" step="any" min="0" class="ut-price" data-k="${k}" value="${r[k] ?? ''}" placeholder="${k === 'gas_btu_factor' ? '1.037' : 'not set'}">
           <span class="dim">${esc(unit)}</span></label>`).join('')}
-        <button class="btn btn-xs ut-price-save">SAVE</button></div>
-      <div class="dim ut-small">Costs use these as marginal rates: what one more kWh, ft³ or gallon costs. Fixed monthly charges and taxes aren't included, so a bill will be higher.
-        ${pr.gas_factor_assumed ? "Gas heat content isn't set, so gas costs assume sea-level gas (1.037 Dth/Mcf). Copy the factor from your bill for exact figures." : ''}</div>
-    </details>`;
+        <button class="btn btn-xs btn-amber ut-price-save">SAVE</button><button class="btn btn-xs ut-rates-btn">CLOSE</button></div>
+      <div class="dim ut-small">From your bills: the price of one more kWh, Dth or 1,000 gal (the upper tier if there are tiers). Fixed monthly charges and taxes aren't included, so a bill will be higher.
+        Empty a box to remove that rate. Hover a name for where to find it.
+        ${pr.gas_factor_assumed ? "Gas heat content isn't set, so gas costs assume sea-level gas (1.037 Dth/Mcf): copy the factor from your gas bill for exact figures." : ''}</div>
+    </div>`;
+  },
+  openRates(open, focusKey) {
+    this.ratesOpen = open;
+    this.renderRates(true);
+    if (open) $(`.ut-price[data-k="${focusKey || 'electric_kwh'}"]`, this.root)?.focus();
   },
 
   async savePrices() {
     const body = {};
-    for (const i of $$('.ut-price', this.root)) body[i.dataset.k] = i.value.trim() === '' ? null : +i.value;
+    for (const i of $$('.ut-price', this.root)) {
+      const t = i.value.trim();
+      if (t !== '' && !(+t > 0 && +t < 1000)) { toast(`${PRICE_FIELDS.find(([k]) => k === i.dataset.k)[1]}: enter a price above 0, or leave it empty.`, 'warn'); i.focus(); return; }
+      body[i.dataset.k] = t === '' ? null : +t;
+    }
     try {
       this.data.ov = await patch('/api/utility', { prices: body });
     } catch { return; }
-    this.pricesOpen = true;
-    toast('Prices saved.', 'ok');
-    this.renderHome(); this.renderBreakdown();
+    toast('Rates saved: every cost on this page now uses them.', 'ok');
+    this.ratesOpen = false;
+    this.renderRates(); this.renderHome(); this.renderBreakdown();
   },
 
   /* ---------- identification ---------- */
@@ -730,6 +751,10 @@ const view = {
       this.loadOverview();
     } else if (b.classList.contains('ut-price-save')) {
       this.savePrices();
+    } else if (b.classList.contains('ut-rates-btn')) {
+      this.openRates(!this.ratesOpen);
+    } else if (b.classList.contains('ut-rates-open')) {
+      this.openRates(true, b.dataset.k);
     } else if (b.classList.contains('ut-name-yes')) {
       this.nameEvent(+b.closest('tr').dataset.i, b.dataset.l);
     } else if (b.classList.contains('ut-unname')) {

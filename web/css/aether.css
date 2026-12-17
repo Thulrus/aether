@@ -1156,13 +1156,14 @@ select.ut-name { background: var(--panel2); color: var(--text); border: 1px soli
 @media (max-width: 900px) { .ut-bd-grid { grid-template-columns: 1fr; } }
 .grid-table th.num { text-align: right; }
 .ut-tile-cost { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; margin: 6px 0 2px; font-variant-numeric: tabular-nums; color: var(--text-hi); }
+.ut-rates-box { border: 1px solid var(--line2); background: var(--panel2); padding: 6px 10px 8px; margin-bottom: 10px; }
 .ut-price-grid { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 6px 0; font-size: 11px; }
 .ut-price-grid label { display: flex; gap: 6px; align-items: center; }
 .ut-price-grid input { width: 80px; background: var(--panel2); color: var(--text); border: 1px solid var(--line2); font: inherit; padding: 2px 4px; }
 
 /* utilities: one meter's history (modal) and meter links */
-.ut-mlink { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted rgba(185, 211, 204, 0.45); text-underline-offset: 3px; }
-.ut-mlink:hover { color: var(--text-hi); text-decoration-color: var(--green); }
+.ut-mlink, .ut-linkbtn { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted rgba(185, 211, 204, 0.45); text-underline-offset: 3px; }
+.ut-mlink:hover, .ut-linkbtn:hover { color: var(--text-hi); text-decoration-color: var(--green); }
 .uc-click { cursor: pointer; }
 .ut-md { width: min(1040px, 96vw); max-height: 92vh; display: flex; flex-direction: column; }
 .ut-md .modal-head { gap: 10px; letter-spacing: 0.14em; }
