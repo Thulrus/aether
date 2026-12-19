@@ -78,10 +78,10 @@ const view = {
         <summary class="panel-title">ALL METERS HEARD <span class="dim ut-all-n"></span></summary>
         <div class="ut-table"></div>
       </details>`;
-    this.bindSeg('.ut-range', (b) => { this.days = +b.dataset.d; this.loadHome(); });
-    this.bindSeg('.ut-hood-range', (b) => { this.hoodDays = +b.dataset.d; this.loadHood(); });
+    this.bindSeg('.ut-range', (b) => { this.days = +b.dataset.d; this.loadHome(false); });
+    this.bindSeg('.ut-hood-range', (b) => { this.hoodDays = +b.dataset.d; this.loadHood(false); });
     this.bindSeg('.ut-ev-filter', () => this.renderEvents());
-    this.bindSeg('.ut-bd-range', (b) => { this.bdDays = +b.dataset.d; this.loadBreakdown(); });
+    this.bindSeg('.ut-bd-range', (b) => { this.bdDays = +b.dataset.d; this.loadBreakdown(false); });
     root.addEventListener('change', (e) => this.onChange(e));
     root.addEventListener('click', (e) => this.onClick(e));
     root.addEventListener('keydown', (e) => {
@@ -161,17 +161,18 @@ const view = {
     const v = this.cost(c, amount);
     return v === null ? '' : ` <span class="dim">· ${money(v)}</span>`;
   },
-  async loadHome() {
-    try { this.data.home = await get('/api/utility/home?days=' + this.days, { quiet: true }); } catch { return; }
+  // quiet: the minute refresh; a range click isn't, so a failure shows a toast instead of stale charts
+  async loadHome(quiet = true) {
+    try { this.data.home = await get('/api/utility/home?days=' + this.days, { quiet }); } catch { return; }
     this.renderHome();
   },
-  async loadBreakdown() {
-    try { this.data.bd = await get('/api/utility/breakdown?days=' + this.bdDays, { quiet: true }); } catch { return; }
+  async loadBreakdown(quiet = true) {
+    try { this.data.bd = await get('/api/utility/breakdown?days=' + this.bdDays, { quiet }); } catch { return; }
     this.renderBreakdown();
     this.renderEvents();
   },
-  async loadHood() {
-    try { this.data.hood = await get('/api/utility/neighborhood?days=' + this.hoodDays, { quiet: true }); } catch { return; }
+  async loadHood(quiet = true) {
+    try { this.data.hood = await get('/api/utility/neighborhood?days=' + this.hoodDays, { quiet }); } catch { return; }
     this.renderHood();
   },
 

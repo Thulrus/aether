@@ -920,7 +920,7 @@ class Utility:
                     row["outdoor_f"] = round(avg, 1)
                     row["hdd"] = round(max(0.0, 65 - avg), 1)
             rows.append(row)
-        return rows[:days]
+        return rows[:math.ceil(days)]  # days is a float from the API
 
     # ------------------------------------------------------------ overview + neighbourhood
 
